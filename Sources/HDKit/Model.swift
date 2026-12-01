@@ -43,6 +43,8 @@ public struct ReceiveCardStatus: Codable, Sendable, Hashable, Identifiable {
 /// Stored as JSON so it diffs cleanly in git.
 public struct ParamSnapshot: Codable, Sendable, Equatable {
     public var format = "hdmac-recv-params/1"
+    /// v2: every table by W1 id ("1" basic, "2" scan, "3" gamma, "4" trace, ...), hex.
+    public var tables: [String: String]?
     public var takenAt: Date
     public var source: String
     public var port: Int

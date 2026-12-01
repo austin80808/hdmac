@@ -82,6 +82,24 @@ do {
     check("parse 33 records across 2 blocks", r?.records.count == 33 && r?.records.last == Data(repeating: 0xEE, count: 16))
 }
 
+// Parameter path examples (docs/PROTOCOL.md "Receiving-card parameter path"; CRCs via zlib).
+do {
+    let t1 = FPGAFrame(b0: 2, b1: 1, b2: 0xFF, w1: 1, data: Data(count: 512)).encode()
+    check("T1 basic port 1 CRC 9c756706", t1.suffix(4) == Data([0x06, 0x67, 0x75, 0x9C]))
+    let sv = FPGAFrame.control(.saveParamsToReceivingCard, .all(port: 1)).encode()
+    check("save port 1 CRC dae79a34", sv.suffix(4) == Data([0x34, 0x9A, 0xE7, 0xDA]))
+    let rb = FPGAFrame.control(.readBackReceivingParams, CardAddress(port: 1, card: 0)).encode()
+    check("read-back port 1 card 0 CRC 3ef463a6", rb.suffix(4) == Data([0xA6, 0x63, 0xF4, 0x3E]))
+    let cfg = ReceivingConfig(tables: [1: Data(count: 512), 2: Data(count: 512), 3: Data(count: 512), 4: Data(count: 0x1200)])
+    let fr = cfg.sendFrames(port: 1, save: true)
+    check("send order T1 T2 T3 T4x8 save notify", fr.map(\.w1) == [1, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 3, 7] && fr.map(\.b0) == [2,2,2,2,2,2,2,2,2,2,2,1,1])
+    check("trace chunks W2 0..7, capped at 0x1000", fr.filter { $0.w1 == 4 && $0.b0 == 2 }.map(\.w2) == Array(0...7))
+    let back = ReceivingConfig.assemble(fr.filter { $0.b0 == 2 })
+    check("assemble inverts send", back.tables[4]?.count == 0x1000 && back.tables[1]?.count == 512)
+    let snap = ParamSnapshot(source: "t", port: 1, index: 0, config: cfg)
+    check("v2 snapshot keeps all tables", snap.config.tables.count == 4 && snap.format == "hdmac-recv-params/2")
+}
+
 // Serial probe literal from 0xb23a60.
 check("probe frame", VPFrame(command: VPCommand.probe).encode() == Data(hex: "56 50 00 08 00 00 00 00 00 ae aa"))
 check("brightness A9 50% frame", VPCommand.brightnessA9(percent: 50, auto: false).encode() == Data(hex: "56 50 00 08 00 a9 00 03 03 32 00 01 8f aa"))

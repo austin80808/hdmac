@@ -10,7 +10,7 @@ A native macOS replacement for three jobs of Huidu's Windows-only **HDSet** (V4.
 <img src="docs/media/hdmac-ios.png" width="190" alt="HDMac on iPhone (iOS simulator): controller found by search, device ID read">
 </p>
 
-> **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. What's solid: network search, the serial probe, device ID, and VP 0xA9 brightness for VP-series boxes. What's weak: receiving-card read-back and save use legacy codes (W1=2/3) that HDSet 4.0.39 never sends. Current cards use 0x14xx/0x1Cxx codes that aren't fully decoded, and those frames travel over USB serial. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
+> **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. What's solid: network search, the serial probe, device ID, and VP 0xA9 brightness for VP-series boxes. Receiving-card read-back, send and save follow HDSet 4.0.39's full-send recipe: basic, scan, gamma and trace tables per port, then save (W1=3) and notify (W1=7). Those frames travel on the device link (USB serial or USB bulk). Two things are unknown: whether save commits to flash or only latches RAM, and what the fields inside each table mean. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
 
 ## Build
 
@@ -54,8 +54,8 @@ open dist/HDMac.app
 | `brightness -c CONN --set PCT --yes` | VP `0xA9` brightness (VP6/8/10/12, VP2060/3060/4060, VP620A/820A). Other models use sending-card command 0x13, not yet decoded |
 | `lamp-boards -c CONN --port P --card N` | Lamp-board flash detect and read-back, exactly as HDSet 4.0.39 does it (0x1405 arm, then 0x1C05 for blocks 0 to 7) |
 | `card-ids -c CONN --port P --card N` | Receiving-card ID / flash-ID read (0x1407 arm, barrier, then 0x1C07 for blocks 0 to 7) |
-| `read -c CONN --port P --card N -o F.json` | Read receiving-card parameters into a snapshot |
-| `write -c CONN --port P --card N\|all -i F.json [--save] --yes` | Write to RAM; `--save` also writes card flash |
+| `read -c CONN --port P --card N -o F.json` | Read back every table (basic, scan, gamma, trace, …) into a snapshot |
+| `write -c CONN --port P [--card N\|all] -i F.json [--basic-only] [--save] --yes` | Send the tables (all cards on the port by default, like HDSet); `--save` then sends save + notify |
 | `diff A.json B.json` | Byte diff of two snapshots |
 | `decode FILE` | Label every VP / FPGA / JSON frame in a byte dump or capture |
 
@@ -67,7 +67,7 @@ HDMac is an independent project for interoperability. It is not affiliated with 
 
 ## Improvements over HDSet
 
-- Parameter snapshots are plain JSON, so you can diff them, keep them in git and restore them.
+- Parameter snapshots are plain JSON with every table, so you can diff them table by table, keep them in git and restore them.
 - Every session can be captured and decoded frame by frame.
 - No unencrypted firmware-list downloads, and no bundled OpenSSL 1.0.2, Qt 5.6 or PHP.
 - Writes are opt-in, with confirmation.

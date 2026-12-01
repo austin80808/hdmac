@@ -17,11 +17,11 @@ Receiving-card reads (HDSet 4.0.39's own sequences; FPGA frames, normally over U
   hdctl lamp-boards -c CONN --port P --card N     Lamp-board flash detect + read-back (0x1405 / 0x1C05 x8)
   hdctl card-ids    -c CONN --port P --card N     Card ID / flash-ID read (0x1407 + barrier / 0x1C07 x8)
 
-Receiving-card parameters  (FPGA frames over USB serial. Uses legacy codes W1=2/3, which HDSet 4.0.39 never sends,
-                            so current cards may not answer. See docs/PROTOCOL.md "Transport, read-back loop".)
-  hdctl read  -c CONN --port P [--card N] -o FILE.json       Read back into a snapshot file
-  hdctl write -c CONN --port P [--card N|all] -i FILE.json [--save] --yes
-                                            Write basic block to RAM; --save also writes card flash
+Receiving-card parameters (FPGA frames on the device link; HDSet's full-send recipe)
+  hdctl read  -c CONN --port P --card N -o FILE.json    Read back all tables (basic, scan, gamma, trace, ...)
+  hdctl write -c CONN --port P [--card N|all] -i FILE.json [--basic-only] [--save] --yes
+                                            Send tables (default: all cards on the port, like HDSet);
+                                            --save then sends save (W1=3) + notify (W1=7)
   hdctl diff  A.json B.json                 Byte-level diff of two snapshots
 
 Debug
@@ -131,11 +131,12 @@ case "read":
     let addr = cardAddress(rest)
     guard let out = rest.value("-o") else { fail("Missing -o FILE.json", code: 2) }
     let spec = rest.value("-c") ?? ""
-    let bytes = await withController(rest) { try await $0.readReceivingParams(addr) }
-    let snap = ParamSnapshot(source: spec, port: Int(addr.port), index: Int(addr.card), bytes: bytes)
+    guard addr.card != CardAddress.allCards else { fail("Read back one card at a time: --card N", code: 2) }
+    let cfg = await withController(rest) { try await $0.readConfig(addr) }
+    let snap = ParamSnapshot(source: spec, port: Int(addr.port), index: Int(addr.card), config: cfg)
     let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
     do { try enc.encode(snap).write(to: URL(fileURLWithPath: out)) } catch { fail("Cannot write \(out): \(error)") }
-    print("Read \(bytes.count) bytes from \(addr) → \(out)")
+    print("Read \(cfg.summary) from \(addr) → \(out)")
 
 case "write":
     let addr = cardAddress(rest)
@@ -143,9 +144,11 @@ case "write":
     let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
     guard let snap = try? dec.decode(ParamSnapshot.self, from: d) else { fail("\(inp) is not an hdctl snapshot.") }
     let save = rest.has("--save")
-    requireYes(rest, "\(snap.bytes.count)-byte parameter block to \(addr)\(save ? " and save to card flash" : "")")
-    await withController(rest) { try await $0.writeReceivingParams(addr, block: .basic, data: snap.bytes, saveToFlash: save) }
-    print("Wrote \(snap.bytes.count) bytes to \(addr)\(save ? " and saved to flash" : " (RAM only)").")
+    var cfg = snap.config
+    if rest.has("--basic-only") { cfg.tables = cfg.tables.filter { $0.key == 1 } }
+    requireYes(rest, "\(cfg.summary) to \(addr)\(save ? ", then save" : "")")
+    let n = await withController(rest) { try await $0.writeConfig(cfg, port: addr.port, card: addr.card, save: save) }
+    print("Sent \(n) frame(s) to \(addr)\(save ? " and saved" : " (not saved)"): \(cfg.summary)")
 
 case "diff":
     let p = rest.positional
@@ -155,16 +158,20 @@ case "diff":
         guard let d = FileManager.default.contents(atPath: f), let s = try? dec.decode(ParamSnapshot.self, from: d) else { fail("Cannot read \(f)") }
         return s
     }
-    let x = load(p[0]).bytes, y = load(p[1]).bytes
+    let ca = load(p[0]).config, cb = load(p[1]).config
     var n = 0
+    for id in Set(ca.tables.keys).union(cb.tables.keys).sorted() {
+    let x = ca.tables[id] ?? Data(), y = cb.tables[id] ?? Data()
+    let tname = ReceivingConfig.names[id] ?? String(format: "0x%X", id)
     for i in 0..<max(x.count, y.count) {
         let u = i < x.count ? x[i] : nil, v = i < y.count ? y[i] : nil
         if u != v {
             n += 1
-            print(String(format: "0x%04X  %@ → %@", i, u.map { String(format: "%02X", $0) } ?? "--", v.map { String(format: "%02X", $0) } ?? "--"))
+            print(String(format: "%@ 0x%04X  %@ → %@", tname, i, u.map { String(format: "%02X", $0) } ?? "--", v.map { String(format: "%02X", $0) } ?? "--"))
         }
     }
-    print(n == 0 ? "Identical (\(x.count) bytes)." : "\(n) byte(s) differ.")
+    }
+    print(n == 0 ? "Identical (\(ca.summary))." : "\(n) byte(s) differ.")
 
 case "lamp-boards", "card-ids":
     let a = cardAddress(rest)

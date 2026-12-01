@@ -61,8 +61,11 @@ public final class SessionModel: ObservableObject {
         let a = address.card == CardAddress.allCards ? CardAddress(port: address.port, card: 0) : address
         let spec = connSpec
         await run("Read params, \(a)") { c in
-            let d = try await c.readReceivingParams(a)
-            await MainActor.run { self.snapshot = ParamSnapshot(source: spec, port: Int(a.port), index: Int(a.card), bytes: d) }
+            let cfg = try await c.readConfig(a)
+            await MainActor.run {
+                self.snapshot = ParamSnapshot(source: spec, port: Int(a.port), index: Int(a.card), config: cfg)
+                self.note("   " + cfg.summary)
+            }
         }
     }
 
@@ -79,9 +82,10 @@ public final class SessionModel: ObservableObject {
 
     public func writeParams(save: Bool) async {
         guard let s = snapshot else { return }
-        let a = address
-        await run("Write params to \(a)\(save ? " + save to flash" : "")") {
-            try await $0.writeReceivingParams(a, block: .basic, data: s.bytes, saveToFlash: save)
+        let a = address, cfg = s.config
+        await run("Send params to \(a)\(save ? " + save" : "")") {
+            let n = try await $0.writeConfig(cfg, port: a.port, card: a.card, save: save)
+            await MainActor.run { self.note("   \(n) frame(s): \(cfg.summary)") }
         }
     }
 

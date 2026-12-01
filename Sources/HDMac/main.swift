@@ -66,21 +66,21 @@ struct ContentView: View {
                         HStack {
                             Button("Detect lamp boards") { Task { await m.blockRead(.lampBoards) } }
                             Button("Read card IDs") { Task { await m.blockRead(.cardIDs) } }
-                            Button("Read params (legacy)") { Task { await m.readParams() } }
+                            Button("Read back") { Task { await m.readParams() } }
                             Button("Open file…") { m.openSnapshot() }
                             Button("Save file…") { m.saveSnapshot() }.disabled(m.snapshot == nil)
                             Spacer()
-                            Button("Write to RAM…") { m.confirmWrite = false }.disabled(m.snapshot == nil)
-                            Button("Write + save to flash…") { m.confirmWrite = true }.disabled(m.snapshot == nil)
+                            Button("Send…") { m.confirmWrite = false }.disabled(m.snapshot == nil)
+                            Button("Send + save…") { m.confirmWrite = true }.disabled(m.snapshot == nil)
                         }
                         if let s = m.snapshot {
-                            Text("\(s.bytes.count) bytes from port \(s.port), card \(s.index) · \(s.takenAt.formatted())")
+                            Text("\(s.config.summary) · port \(s.port), card \(s.index) · \(s.takenAt.formatted())")
                                 .font(.caption).foregroundStyle(.secondary)
                             ScrollView { Text(hexDump(s.bytes)).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                                 .frame(height: 120)
                         }
                     } header: { Text("Receiving-card parameters") } footer: {
-                        Text("Sent as FPGA frames, normally over USB serial (serial:/dev/cu.…@115200). Lamp-board detect and card-ID read follow HDSet 4.0.39 exactly. Params read/write use legacy codes that 4.0.39 never sends, so current cards may not answer.")
+                        Text("Sent as FPGA frames on the device link (USB serial or USB). Read back, Send (basic, scan, gamma, trace tables to every card on the port, or one card) and Save follow HDSet 4.0.39's recipe; lamp-board detect and card-ID read too.")
                     }
                 }
                 .formStyle(.grouped)
@@ -107,9 +107,9 @@ struct ContentView: View {
         .confirmationDialog("Send brightness \(Int(m.brightness))%?", isPresented: $m.confirmBrightness) {
             Button("Send") { Task { await m.applyBrightness() } }
         } message: { Text("This command was decoded from HDSet and has not been confirmed on your hardware.") }
-        .confirmationDialog(m.confirmWrite == true ? "Write and save to the card's flash?" : "Write parameters to the card's RAM?",
+        .confirmationDialog(m.confirmWrite == true ? "Send and save the parameters?" : "Send the parameters?",
                             isPresented: Binding(get: { m.confirmWrite != nil }, set: { if !$0 { m.confirmWrite = nil } })) {
-            Button(m.confirmWrite == true ? "Write and save" : "Write", role: m.confirmWrite == true ? .destructive : nil) {
+            Button(m.confirmWrite == true ? "Send and save" : "Send", role: m.confirmWrite == true ? .destructive : nil) {
                 let save = m.confirmWrite == true; Task { await m.writeParams(save: save) }
             }
         } message: {

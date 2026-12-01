@@ -122,20 +122,6 @@ public actor Controller {
         try await vp(VPFrame(command: VPCommand.probe)).payload
     }
 
-    /// Reads back receiving-card parameter blocks (control W1=2). Returns concatenated data blocks.
-    /// CAUTION: W1=2/3 come from HDSet's frame-name table, but HDSet 4.0.39 never sends them; current cards
-    /// likely use the 0x14xx/0x1Cxx codes instead. FPGA frames travel over the USB-serial port.
-    public func readReceivingParams(_ a: CardAddress) async throws -> Data {
-        let replies = try await fpga(.control(.readBackReceivingParams, a), expect: 1)
-        return replies.reduce(Data()) { $0 + $1.data }
-    }
-
-    /// Writes a parameter block to RAM, then optionally saves it to the card's flash (W1=3).
-    public func writeReceivingParams(_ a: CardAddress, block: FPGAParamBlock, data: Data, saveToFlash: Bool) async throws {
-        _ = try await fpga(.params(block, a, data: data))
-        if saveToFlash { _ = try await fpga(.control(.saveParamsToReceivingCard, a)) }
-    }
-
     public func close() { transport.close() }
 
     /// Raw session bytes for `hdctl decode`.

@@ -8,18 +8,17 @@ public final class SimulatedController: @unchecked Sendable {
     public var deviceID = "SIM0001HD"
     public private(set) var brightness = 80
     public private(set) var autoBrightness = false
-    /// Per (port, card): parameter blocks by W1, plus what's been "saved to flash".
-    public private(set) var ram: [CardAddress: [UInt16: Data]] = [:]
-    public private(set) var flash: [CardAddress: [UInt16: Data]] = [:]
+    /// Per (port, card): tables by W1 id, chunks by W2; plus what's been saved.
+    public private(set) var ram: [CardAddress: [UInt16: [UInt16: Data]]] = [:]
+    public private(set) var flash: [CardAddress: [UInt16: [UInt16: Data]]] = [:]
     public var cardsPerPort = 4
     private let lock = NSLock()
 
     public init() {
         for c in 0..<UInt8(cardsPerPort) {
             let a = CardAddress(port: 0, card: c)
-            var basic = Data(count: 512)
-            for i in 0..<512 { basic[i] = UInt8((i * 7 + Int(c)) & 0xFF) }
-            ram[a] = [FPGAParamBlock.basic.rawValue: basic]
+            func table(_ seed: Int) -> Data { Data((0..<512).map { UInt8(($0 * seed + Int(c)) & 0xFF) }) }
+            ram[a] = [1: [0: table(7)], 2: [0: table(3)], 3: [0: table(1)], 4: [0: table(5), 1: table(11)]]
             flash[a] = ram[a]
         }
     }
@@ -86,11 +85,17 @@ public final class SimulatedController: @unchecked Sendable {
         switch (FPGAClass(rawValue: r.b0), r.w1) {
         case (.control?, FPGAControl.readBackReceivingParams.rawValue):
             let card = r.b2 == CardAddress.allCards ? 0 : r.b2
-            let d = ram[CardAddress(port: r.b1, card: card)]?[FPGAParamBlock.basic.rawValue] ?? Data(count: 512)
-            return [fb(r.w1, card, d)]
+            let tables = ram[CardAddress(port: r.b1, card: card)] ?? [:]
+            var out: [FPGAFrame] = []
+            for id in tables.keys.sorted() { for w2 in tables[id]!.keys.sorted() {
+                out.append(FPGAFrame(b0: FPGAClass.feedback.rawValue, b1: 0xF8 | (r.b1 & 7), b2: card, w1: id, w2: w2, data: tables[id]![w2]!))
+            } }
+            return out
         case (.control?, FPGAControl.saveParamsToReceivingCard.rawValue):
             for a in targets(r.b1, r.b2) { flash[a] = ram[a] }
-            return [fb(r.w1, r.b2, Data())]
+            return []   // HDSet expects no per-frame reply
+        case (.control?, FPGAControl.cascadedAsyncNotify.rawValue):
+            return []
         case (.control?, FPGAControl.probeReceivingCard.rawValue):
             return (0..<UInt8(cardsPerPort)).map { fb(r.w1, $0, Data()) }
         case (.control?, 0x1C05), (.control?, 0x1C07):
@@ -101,9 +106,12 @@ public final class SimulatedController: @unchecked Sendable {
             return [FPGAFrame(b0: FPGAClass.feedback.rawValue, b1: 0xF8 | (r.b1 & 7), b2: r.b2, w1: BlockRead.replyCode, w2: r.w2, data: d)]
         case (.paramData?, 0x1405), (.paramData?, 0x1407), (.control?, 0):
             return []   // arm / barrier: no reply
-        case (.paramData?, let block):
-            for a in targets(r.b1, r.b2) { ram[a, default: [:]][block] = r.data }
-            return [fb(r.w1, r.b2, Data())]
+        case (.paramData?, let id):
+            for a in targets(r.b1, r.b2) {
+                if r.w2 == 0 { ram[a, default: [:]][id] = [:] }   // a new send of this table starts at chunk 0
+                ram[a, default: [:]][id, default: [:]][r.w2] = r.data
+            }
+            return []
         default:
             return []
         }

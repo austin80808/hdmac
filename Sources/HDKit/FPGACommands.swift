@@ -25,11 +25,11 @@ public enum FPGAControl: UInt16, Sendable, CaseIterable {
         switch self {
         case .probeReceivingCard: "probe receiving card"
         case .readBackReceivingParams: "read back receiving-card params"
-        case .saveParamsToReceivingCard: "save params to receiving card (flash)"
+        case .saveParamsToReceivingCard: "save params to receiving card"
         case .sendingCardStatus: "sending-card status"
         case .fpgaTemperature: "FPGA temperature"
         case .hdmiInput: "HDMI input"
-        case .cascadedAsyncNotify: "cascaded async notify"
+        case .cascadedAsyncNotify: "notify (after save)"
         case .probeSendingCard: "probe sending card"
         case .lockFrame: "lock frame"
         case .unlockFrame: "unlock frame"
@@ -40,12 +40,13 @@ public enum FPGAControl: UInt16, Sendable, CaseIterable {
 
 /// W1 when B0 == 2. Order 1..5 is inferred (decompiler dropped the jump table).
 public enum FPGAParamBlock: UInt16, Sendable {
-    case basic = 1, scanTable = 2, gamma = 3, traceTable = 4, connection = 5
+    case basic = 1, scanTable = 2, gamma = 3, traceTable = 4, connection = 5, connection2 = 0x15
 
     public var label: String {
         switch self {
         case .basic: "basic params"; case .scanTable: "scan table"; case .gamma: "gamma"
         case .traceTable: "trace table"; case .connection: "connection relationship"
+        case .connection2: "connection relationship (2)"
         }
     }
 }

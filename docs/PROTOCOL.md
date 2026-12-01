@@ -724,3 +724,108 @@ The device-manager state machine `0xbe3f90` (jump tables `0xbea6c4`/`0xbea6f0`, 
 Implementable now (all **[observed]** frame shapes): lamp-board / card-ID / flash-ID read (K2 rows 1-2, 6), correction view/save commands (0x1401..0x1404), lamp-board layout write (0x1420/0x1430), reply parse (K3), and the VP 0x96 "read back connection" request. Frame transport is the COM port of T1.
 
 Unknown, in priority order: (1) the frames that carry the receiving card's basic parameters, scan table, gamma and their save: trace `0xbe3f90` cases for pending commands 0xa..0x11 and 0x19/0x93 and the device-object stream behind `SendDataStep`; (2) record layouts of the 0xE280 blocks (lamp-board layout, flash ID) and the 0x1420/0x1430/0x1408 request data; (3) the reply W2 meaning, W1 0xE290, and any reply to 0x1420/0x1430/0x1401..0x1404; (4) RAM vs flash for every code; (5) the data of the correction-coefficient frames (all-zero in the call sites read); (6) `ExProtoMsg` / `on_ExProtocolFeedBack` (a HParameterSettings slot) was not traced and may be the real extended parameter protocol.
+
+
+## Receiving-card parameter path (VP)
+
+Static analysis only (same `HDSet.exe`, SHA-256 `eafa7d3a...2cab1`; no hardware, no capture). Tags: **[observed]** read from code/data, **[inferred]**, **[unknown]**. Every claim is **[L]**: a local `llvm-objdump` disassembly of the same file (virtual addresses identical) plus PE parsing and `python3 -I` for tables and checksums; there is no REA Evidence ID, and any address can be re-checked with `read_function_instructions`. Frames below are constructed from the builder code, not captured. This section **supersedes** the K0/K4/K6, T2 and R9 statements that no FPGA frame carries the basic/scan/gamma tables, that W1=2/3 are never sent, and that the Send path "builds no FPGA frames".
+
+### P0. Headline
+
+1. **[observed] The receiving-card parameter set is not carried by VP commands.** It travels as FPGA frames (`55`x7 `D5` ... CRC-32 LE, section C4/R4) built by a second builder family that earlier passes missed: `FUN_00aa1c40` (+ wrappers `0xaa1bf0` B0=2, `0xaa2270` B0=1) has 199 call sites; the earlier "all 79 call sites" count covered only the `MessageWorker` builders `0x55aad0/0x55b2f0`. The wire codes are the ones HDSet's own printer `0x553460` names (R2): B0=2 W1=1..5 = parameter tables, B0=1 W1=3 = save, B0=1 W1=2 = read back.
+2. **[observed] VP appears only around it**: VP `0x19` (sizes, plus `0x91`) before the send on VP-series sending boxes (P4c) and VP `0x96` for "Read back connection" (K4). The "pending command" ids `0xa..0x11`, `0x19`, `0x93` in `FUN_00be3f90` are **internal manager state ids** (`mgr+0x54`), not wire ids; they coincide with VP ids only in the states that really send VP.
+3. **[observed] Transport = the device layer, not `MessageWorker`/`ComInterface`.** The frames are handed to `HDeviceBased::send` (vtable slot +0x74 = `0xb25890`, the same slot in the `HDeviceBased`, `HHDSerialPort`, `HBulkUsb` and `HDUsbPort` vtables; `bd9460` uses it for VP frames too), so FPGA and VP frames share one link and USB-bulk models are covered. The splitter in `0xb25890` tests `56 50` for VP at `0xb25986`/`0xb2599a`; other bytes are treated as an FPGA frame **[inferred]**. UDP/LAN device classes were not checked **[unknown]**.
+
+### P1. Frame builder `FUN_00aa1c40` [observed]
+
+Stdcall, `ecx = 0x1501d24`, 12 dword args (`ret 0x30`): `(out, serial, port, B2, B0, W1, data, W2, x28, sentinel 0xc4653601, flags, 0)`. Wire layout is exactly C4/R4: `55`x7 `D5 | B0 B1 B2 W1(BE) W2(BE) LEN(BE) | data | CRC32 LE`, CRC table `0x100cee8` = IEEE (verified identical to the standard table), init/xorout `0xFFFFFFFF`, body only (`0xaa1fb3..0xaa21d2`).
+- **B1** = `0xa4bb80(&serial, &port, ..., model)`: default (model not in the `std::map` at `0x1501844`) returns the low byte of `port`; so **B1 = network-port number, 0 = all/none**. A per-model remap exists (`0xa4da30`); its contents were not extracted **[unknown]**. `serial` is not on the wire.
+- **Data**: empty -> LEN `00 10` + 16 x `00` (37-byte frame). Non-empty -> LEN `02 00`, data zero-padded to 512, **truncated to 512 if longer** (`0xaa2106..0xaa2155`), so callers chunk; 533-byte frame. (A variable-length mode, `flags & 1`, exists at `0xaa203e`; the table senders never set it.)
+- Wrappers: `0xaa1bf0(out, data, serial, port, B2, W1, W2, x)` forces B0=2; `0xaa2270(out, serial, port, B2, W1)` forces B0=1, empty data, W2=0.
+- The 6 stack dwords that look like extra args in the call sequences are `{QByteArray data, W2, x, 0xc4653601, flags, 0}`; some callers (`0xbdb3a0`, `0xbe3f90`) fill `data` through `0xadc480`/`0xae20e0` first. Beware: a naive "last 12 pushes" reading mixes in those calls' own pushes.
+
+### P2. Table codes (B0=2) and blob sources [observed unless noted]
+
+| W1 | W2 | Data (512 B per frame) | Built by | HDSet caption (R2 order) |
+|---|---|---|---|---|
+| 1 | 0 | basic parameters, exactly 512 B | `0xab25d0(container)` | send and receive card basic parameters |
+| 2 | 0 | `container+0x431c`, 512 B | `ab3b00` `0xab3c06` | scan table [name by order: inferred] |
+| 3 | 0 | `container+0x411c`, 512 B | `ab3b00` `0xab3caf` | gamma table [inferred] |
+| 4 | chunk 0..7 = `offset>>9` | `container+0x11c`, length `min([container+0x118], 0x1000)`, 512-B chunks (last one copies a full 512 B) | `ab3b00` `0xab3d3f..0xab3e19` | Trace table [inferred] |
+| 5 | chunk | variable table, 8-byte records of 4 BE16 per card/area (source `container+0x4738`, stride 0x18, count `container+0x472c`) | `ab0f70`, `ab14d0` | connection relationship [inferred] |
+| 0x15 | chunk | second 12-byte-record variant of the above, only when `flag` or `container+0x86 in {1,3}` | `ab0f70/ab14d0` | unknown |
+| 0 | 0 | sender-side port layout block, first 0x200 B of a 0x360-B table (`0xadc480`; BE16 fields from a 60 x 0x14-B model) | `adc480` | not named |
+| 0x22 | - | remainder of that table (`0xae20e0`), only when `0xbd72e0()` is true | `ae20e0` | not named |
+
+**Basic blob (W1=1)** [observed, `0xab25d0`]: 512 zero-initialised bytes; `blob[0..0xff]` is `container[0..0xff]` copied byte-wise with the byte pairs of each 16-bit field swapped (e.g. `blob[0x12]=c[0x13]`, `blob[0x13]=c[0x12]`, `blob[0x24..0x25]`, `0x2c..0x2d`, ... through `0x108`), except: `blob[0x1c..0x1d] = BE16(c[0x18]*(c[3] or c[2]))` (also stored to `c[0x1c]`), `blob[0x1e..0x1f]` = BE16 derived from that (x3 or +c[0x1a]), `blob[0x84]=0`, `blob[0xd6]`/`blob[0xe1]` from `mgr+0x74ea`, and tail bytes `0x180`, `0x1c0..0x1c5`, `0x1d0..0x1d3`, `0x1ea..0x1eb` from `c[9]`, `c[0xfe..0x103]`, `c[0x104..0x107]`, `c[0x108..0x109]`. **No checksum or magic is written inside the blob** (no store near offset 0x1ff; protection is the frame CRC32). Field *meanings* (brightness BF, gamma flags, scan numbers) are **[unknown]**: `c[...]` offsets are known, names are not. The inverse `0xaac230` rejects any W1=1 payload whose size is not exactly 0x200 and copies `blob[0xfc..0xfd]` to `c[0xfa..0xfb]`, i.e. the blob is symmetric.
+
+### P3. SEND sequences
+
+**P3a. Full send, `mgr.SendParams(mode)` = `0xbdb330` -> `0xbdb3a0` (mode 1 or 2) [observed]**, called from the smart-setting/look-up-table pages (`0xac2650`, `0xacd420`); the `mode 0` form is P3b. Frames go out one at a time through `HDeviceBased::send`, each result checked (`al`), error notice `0xbc5250` on failure:
+1. `F0`: B0=2, B1=0, B2=0, W1=0, W2=0, data = `adc480` block (sender port layout).
+2. `0xbdc4b0` (clears the manager's per-run state), then for every network port p = 1..N (N = 8 for model word `0x84`, else the sending card's port count via `0xb23ff0`/`0xbd3c20`; single port only if `mgr+0x74eb`):
+   - `ab3b00(container, dev, p, 0, B2=0xFF)`: T1, T2, T3, then T4 chunks (P2), each B0=2, B1=p, B2=0xFF (= all receiving cards on that port).
+   - mode 1: `ab0f70` (T5 chunks; model-specific extra args from `mgr+0x74e8`, `+0xa2`, `+0xa3`); mode 2: `ab14d0` (`W1=5` / `0x15`).
+   - **save**: B0=1, B1=p, B2=0xFF, W1=3, empty data (P4).
+   - **notify**: B0=1, B1=p, B2=0xFF, W1=7, empty data (R2: "notify single network port cascaded asynchronous card FPGA parameters").
+3. `dev->vtable+0x9c(0)` (flush). No timer is armed here; the caller waits.
+
+**P3b. Quick apply, `mgr.SendParams(0)` = `0xbdb7f0` [observed]**: 29 callers (parameter pages). Sends **only T1** (basic blob, B0=2, W1=1, W2=0). If `dev+0x3428 != 1` or `0xbd5ab0()` is true: one frame to all ports (B1=0, B2=0xFF, `0xbdba34`). Otherwise: to port `mgr+0x18` with B2=0 if `mgr+0x74eb` (`0xbdb87f`), else one frame per port 1..N with B2=0xFF (`0xbdb973`). A flush `+0x9c(0)` follows; no save/notify frame.
+
+**P3c. HParameterSettings "Send" button [observed chain; table step not found]**: slot `0x8ab0f0` -> `0x8b0880` -> `0x8ad9a0(0)`: validate and copy the UI model into the device record (`0x89e2a0`, `0xad9270`); on VP-series sending boxes (predicates `bd7140/bd7920/bd8260/bd7860/bd79e0/bd6780/bd8110`) and when the `SendWithoutConnect` property is 0, build `mgr+0x6c = [BE16(rec.u16@0x18), BE16(rec.u16@0x1a)] x 2` (+4 more bytes from `rec+0x10..0x13` on `bd8260` models) and run state `0x98` (`0x99` on `bd8110` models) -> **VP `0x19`** (handler `0xbe9c1c`; `0x99` first/also sends VP `0x91` payload `02 <rec+0x16>`); reply status 0 -> UI event `0xe5` (`0xbe07d2`). Then `0x8a63a0(1)` -> `0x89e5d0` selects state **`0x9`** (when `0xbd3b00(0)` not in {0,3}), **`0xc`** (arg 1) or **`0x3c`**. Handler `0xbe485d` (0x3c) sends: `F0` (`adc480`), `0x22` block if `0xbd72e0()`, then loops ports from `mgr+0x14 = 1` over `0xb203f0` (port present): **save** (W1=3) and **notify** (W1=7) per port, then arms `startTimer(0x1770)`; state `0x3d` (`0xbe4b80`) continues the loop. State `0xc` (`0xbe4fae`) sends `F0`/`0x22` only. These handlers **do not themselves re-send T1..T5**; I did not find what makes them redundant (earlier P3a/P3b sends are the candidate) **[unknown]**.
+
+**P3d. File export of the same recipe [observed]**: `0x898920` (U-disk export, object `HUDiskExport`) and `0x89aeb0/0x89b900/0x89d210` build the identical frame list (`F0`; per port T1, T2, T3, T4 chunks, T5 list from `0xab09d0`; save W1=3 B2=0xFF; notify W1=7 B2=0) into one buffer. This is independent confirmation of the order and of the table sizes.
+
+**Per-step timing [observed]**: no inter-frame delay between table frames; completion is timer driven. After the P3c frames: `startTimer(0x1770)` = 6000 ms (`0xbe4b5d`); state `0xc` uses 10000 ms (`0x2710`) when `0xbd8220()` (VP2060_1/VP3060/VP4060), else 6000 (`0xbe5129`). On expiry `0xbeadd0` (states `0x9/0xc/0xd/0x3c/0x3d` -> `0xbeb73e`) emits UI notification 5 ("send ok") and clears the state. There is **no per-frame ack check**: `send` only reports queueing success **[inferred]**. Probe states 3/4 retry up to 3 times (`mgr+0x10 < 2`); send and read-back have no retry.
+
+### P4. SAVE / solidify [observed placement; effect unknown]
+
+Frame: B0=1, B1=port, B2=0xFF (or card), **W1=3**, W2=0, no data (37 bytes). HDSet's printer names it "control packet to save parameters to the receiving card" (R2). It is always sent after the tables of its port and immediately followed by W1=7 (P3a, P3c, P3d). Whether it commits to the card's non-volatile flash or only latches the RAM copy is **not distinguishable from the frames [unknown]**; the "solidify to hardware" prompt text lives in the UI (`0x8a5fa0`) and its button path reaches `0x1420/0x1430` (K5), not W1=3. Note W1=3 is also the gamma table code, distinguished by B0 (2 vs 1).
+
+### P5. READ-BACK
+
+- **Request** [observed, `0xaa2270` at `0xbe46fe`/`0xbe476b`, states `5` and `6`]: B0=1, B1 = port (`mgr+0x18`), **B2 = card index (`mgr+0x98`, "recv number"-1, 0-based; set in `0x89ada0` via `0xbdbe10`)**, **W1=2**, W2=0, no data. These are the only two W1=2 sites in the binary. State prologue: `mgr+0x70 = dev+0x118` (expected table-4 length), `mgr+0x1b8 = 0`, `startTimer(0x1770)`. Plain probe is B0=1 W1=1 B2=0xFF (R2).
+- **Reply** [observed, consumer `0xbddf00`; `FUN_00bddf00` is the manager slot for parsed FPGA frames]: B0=2 or 3 accepted (`0xab5b4c`); B1/B2/serial are **not compared with the request** in this branch **[inferred]**. Dispatch on reply W1:
+
+| Reply W1 | Action (`0xab5a20(container, frame, 2)`) |
+|---|---|
+| 1 | requires exactly 512 B (`0xaac230`), unpacks to the container (inverse of P2 blob), then `0xaae9c0` |
+| 2 | 512 B -> `container+0x431c` |
+| 3 | 512 B -> `container+0x411c` |
+| 4 | append to `container+0x11c`, `container+0x118 += size`, cap 0x4000 (read accepts 4x the write limit) |
+| 5, 0x15, 0 / 0x22 | connection-table parse (`0xab5c80`, 0x4b0-byte guard) / sender-layout tables (when `mgr+0x7380` set) |
+| 0xe801, 0xe802, 0xe830, 0xe211, 0xe276, 0xe27e, 0xe297, 0x1001/0x1003/0x1601 | other read-back/lamp-board replies (not decoded) |
+
+- **Reassembly / completion** [observed]: state 5 -> 7 on the first reply and `startTimer(0x1f4)` = 500 ms is re-armed on every reply (`0xbde872..0xbde896`); in state 6 a W1=4 reply's W2 (`edi+0x18`) must equal a running counter `mgr+0x7540` (starts 0), mismatch sets `mgr+0x7548=1` (out-of-order). When the 500 ms window expires with no further reply, `0xbeadd0` (state 7, `0xbeb39d`) tests completeness (`0xab9220`) and moves to the next card or finishes with UI events `0x11a/0x11b` ("Read back is completed"); the first-reply timeout is 6000 ms ("Read back timeout"). No explicit end-of-set marker exists in the frames.
+- **Write-back unchanged**: the read-back blobs are byte-compatible with the send blobs (same W1 table ids, same sizes: W1=1/2/3 exactly 512 B, W1=4 variable), because the parser is the inverse of the builder and `0xab5b20` accepts B0=2 as well as 3 **[inferred]**. Keep the 0x1000-byte cap on table 4 when sending.
+
+### P6. Worked frames (python3 -I; B1/B2 chosen; data is an all-zero 512-B placeholder, not a real parameter set)
+
+```
+T1 basic params, port 1, all cards (533 B, CRC32 0x9c756706):
+55 55 55 55 55 55 55 d5 | 02 01 ff 00 01 00 00 02 00 | 00*512 | 06 67 75 9c
+F0 sender layout block, serial 0 (CRC32 0x515dad11):
+55 55 55 55 55 55 55 d5 | 02 00 00 00 00 00 00 02 00 | 00*512 | 11 ad 5d 51
+T4 chunk 1, port 1 (CRC32 0x1ef05870):
+55 55 55 55 55 55 55 d5 | 02 01 ff 00 04 00 01 02 00 | 00*512 | 70 58 f0 1e
+SAVE, port 1, all cards (37 B, CRC32 0xdae79a34):
+55 55 55 55 55 55 55 d5 | 01 01 ff 00 03 00 00 00 10 | 00*16 | 34 9a e7 da
+NOTIFY, port 1 (CRC32 0xc81e9e8f):
+55 55 55 55 55 55 55 d5 | 01 01 ff 00 07 00 00 00 10 | 00*16 | 8f 9e 1e c8
+READ-BACK request, port 1, card 0 (37 B, CRC32 0x3ef463a6) / card 2 (CRC32 0xd362b04f):
+55 55 55 55 55 55 55 d5 | 01 01 00 00 02 00 00 00 10 | 00*16 | a6 63 f4 3e
+55 55 55 55 55 55 55 d5 | 01 01 02 00 02 00 00 00 10 | 00*16 | 4f b0 62 d3
+Expected reply shape (not captured): 55*7 d5 | 03 <port> <card> 00 01 00 00 02 00 | 512 B | crc32 LE   (also W1 2,3,4 with W2 = chunk)
+VP 0x19 (VP-series, payload BE16 x4 = 256,128,256,128; sum16 0x01d1):
+56 50 00 08 00 19 00 08 01 00 00 80 01 00 00 80 01 d1 aa
+VP 0x91 (payload 02 00; sum16 0x0143):  56 50 00 08 00 91 00 02 02 00 01 43 aa
+VP 0x96 "read back connection" (K4; sum16 0x0149): 56 50 00 08 00 96 00 02 02 01 01 49 aa
+```
+
+### P7. Remaining unknowns (priority order)
+
+1. What makes P3c (Send button) sufficient without T1..T5 (or the hidden call that sends them); `0xbe3f90` states `0xd` (B0=1 W1=`0xcd45`), `0x13..0x15`, `0x93` were only skimmed.
+2. RAM vs flash effect of W1=3 and of W1=7; any card-side reply to them (none consumed in `0xbddf00` for W1=3).
+3. Field meanings of the 512-byte basic blob (container offsets are mapped in P2, names are not), the exact 0x200+0x160 split of the sender table (W1=0 / `0x22`), and the record layout of W1=5 / `0x15`.
+4. The per-model B1 remap map (`0x1501844`), the `SendOptions` dwords handed to `send` (`{0xFFFD, -1, -1, -1}` default; `0xFF..` for chunked tables), and whether UDP/LAN device classes carry these frames.
+5. Mode 2 of `SendParams` (`ab14d0`), the `0x15` table, `SendDataStep`/`SendDataFinish` (connected in `0xbd2270` and states 1/2, seen only as device progress signals, not traced to any parameter frame **[inferred]**), and the relation of `ExProtoMsg` / `on_ExProtocolFeedBack` to the parsed-frame objects in `0xbddf00` (fields `+4 data, +8 B0, +0x10 W1, +0x18 W2, +0x1d B2`).

@@ -85,7 +85,7 @@ struct ControlView: View {
                 Button("Open snapshot file…") { ui.importing = true }
                 if let s = m.snapshot {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(s.bytes.count) bytes · port \(s.port), card \(s.index)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(s.config.summary) · port \(s.port), card \(s.index)").font(.caption).foregroundStyle(.secondary)
                         ScrollView([.horizontal, .vertical]) {
                             Text(hexDump(s.bytes)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                         }.frame(height: 150)
@@ -95,7 +95,7 @@ struct ControlView: View {
                     }
                 }
             } header: { Text("Receiving-card parameters") } footer: {
-                Text("HDSet sends receiving-card frames over the USB-serial port, which iPhone apps can't open. Read and write them with the Mac app; here you can view snapshot files saved there.")
+                Text("HDSet sends receiving-card frames over the controller's USB link, which iPhone apps can't open. Read and send them with the Mac app; here you can view snapshot files saved there.")
             }
         }
         .navigationTitle("HDMac")
