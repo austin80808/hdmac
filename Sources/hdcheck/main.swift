@@ -1,0 +1,73 @@
+// Self-checks for HDKit. Run: swift run hdcheck   (exit code 1 on any failure)
+import Foundation
+import HDKit
+
+nonisolated(unsafe) var failures = 0
+nonisolated(unsafe) var passed = 0
+func check(_ name: String, _ ok: @autoclosure () throws -> Bool) {
+    let r = (try? ok()) ?? false
+    if r { passed += 1 } else { failures += 1; print("FAIL  \(name)") }
+}
+
+// Worked example built by HDSet.exe FUN_00c91060 (docs/PROTOCOL.md).
+let example = Data(hex: "56 50 00 08 00 07 00 03 02 00 01 00 BB AA")!
+
+check("encodes known example",
+      VPFrame(command: 7, payload: Data([2, 0, 1])).encode() == example)
+
+do {
+    var p = VPFrameParser()
+    let r = p.feed(example)
+    let first = try? r.first?.get()
+    check("parses known example", r.count == 1 && first == VPFrame(command: 7, payload: Data([2, 0, 1])))
+}
+
+do {
+    var p = VPFrameParser()
+    let stream = Data([0xFF, 0x00, 0x56]) + example + VPFrame(command: 0x40).encode()
+    var cmds: [UInt16] = []
+    for b in stream { cmds += p.feed(Data([b])).compactMap { try? $0.get().command } }
+    check("parses byte-by-byte with leading junk", cmds == [7, 0x40])
+    check("counts dropped junk bytes", p.droppedBytes == 3)
+}
+
+do {
+    var bad = example; bad[12] ^= 0x01
+    var p = VPFrameParser()
+    if case .failure(.badChecksum) = p.feed(bad).first { check("rejects bad checksum", true) }
+    else { check("rejects bad checksum", false) }
+}
+
+do {
+    let s = ParamSnapshot(source: "test", port: 1, index: 3, bytes: Data([0xDE, 0xAD, 0xBE, 0xEF]))
+    let back = try JSONDecoder().decode(ParamSnapshot.self, from: JSONEncoder().encode(s))
+    check("snapshot round-trips", back.bytes == Data([0xDE, 0xAD, 0xBE, 0xEF]))
+}
+
+// FPGA frames: expected CRCs cross-checked with Python zlib.crc32.
+do {
+    let f = FPGAFrame(b0: 1).encode()
+    check("fpga 37-byte form length", f.count == 37)
+    check("fpga 37-byte CRC = 0x5b1507fc", f.suffix(4) == Data([0xFC, 0x07, 0x15, 0x5B]))
+    let g = FPGAFrame(b0: 2, w2: 1, data: Data([0xAA, 0xBB, 0xCC])).encode()
+    check("fpga 533-byte form length", g.count == 533)
+    check("fpga 533-byte CRC = 0x384d3256", g.suffix(4) == Data([0x56, 0x32, 0x4D, 0x38]))
+    let back = try? FPGAFrame.decode(g)
+    check("fpga decode round-trip", back?.b0 == 2 && back?.w2 == 1 && back?.data.prefix(3) == Data([0xAA, 0xBB, 0xCC]))
+    var bad = g; bad[20] ^= 1
+    check("fpga rejects bad CRC", (try? FPGAFrame.decode(bad)) == nil)
+}
+
+// Read-back / save examples from docs/PROTOCOL.md (CRCs from zlib.crc32).
+do {
+    let r = FPGAFrame.control(.readBackReceivingParams, .all(port: 0)).encode()
+    check("read-back frame CRC 8d7c18c4", r.suffix(4) == Data([0x8D, 0x7C, 0x18, 0xC4]))
+    let s = FPGAFrame.control(.saveParamsToReceivingCard, .all(port: 0)).encode()
+    check("save frame CRC 13ffc25b", s.suffix(4) == Data([0x13, 0xFF, 0xC2, 0x5B]))
+    let w = FPGAFrame.params(.basic, CardAddress(port: 0, card: 0), data: Data([0xAA, 0xBB, 0xCC])).encode()
+    check("param write CRC e8dd87cf", w.suffix(4) == Data([0xE8, 0xDD, 0x87, 0xCF]))
+    check("reply port 0xF9 -> 1", FPGAFrame(b0: 3, b1: 0xF9).replyPort == 1)
+}
+
+print("\(passed) passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)
