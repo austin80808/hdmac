@@ -40,6 +40,10 @@ open dist/HDMac.app
 
 `CONN` is `udp:HOST[:PORT]` (default port 7421), `tcp:HOST[:PORT]` or `serial:/dev/cu.X[@BAUD]`. Any command takes `--capture FILE` to save the raw session for `decode`.
 
+## Disclaimer
+
+HDMac is an independent project for interoperability. It is not affiliated with or endorsed by Huidu; "Huidu" and "HDSet" are used only to name the hardware and software it works with. The repo contains no Huidu code, binaries or data files: the protocol notes describe behaviour and cite function addresses. Writing parameters to a controller can leave a screen misconfigured. Keep a snapshot of the original settings, and use this at your own risk.
+
 ## Improvements over HDSet
 
 - Parameter snapshots are plain JSON, so you can diff them, keep them in git and restore them.
