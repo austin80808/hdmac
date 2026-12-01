@@ -4,6 +4,8 @@
 
 A native macOS replacement for three jobs of Huidu's Windows-only **HDSet** (V4.0.39.16): finding controllers, setting brightness, and reading, saving and writing receiving-card parameters. The protocol was reverse-engineered from HDSet.exe by static analysis; see [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+![HDMac connected to the hdsim simulator: device found, device ID read, receiving-card parameters read back](docs/media/hdmac-app.png)
+
 > **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. The meaning of some commands is still inferred, and so is which link carries receiving-card frames. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
 
 ## Build

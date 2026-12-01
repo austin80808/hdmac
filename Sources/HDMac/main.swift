@@ -183,6 +183,15 @@ struct ContentView: View {
             Text("Target: \(m.address.description). Wrong parameters can make the screen show garbage until correct ones are written back. Keep a saved snapshot of the original first.")
         }
         .frame(minWidth: 860, minHeight: 640)
+        .onAppear {
+            // Open at a fixed, roomy size every launch (enough for the parameter dump and log).
+            DispatchQueue.main.async {
+                guard let w = NSApp.windows.first(where: { $0.isVisible }) else { return }
+                if w.styleMask.contains(.fullScreen) { return }
+                w.setFrame(NSRect(origin: .zero, size: NSSize(width: 1180, height: 900)), display: true)
+                w.center()
+            }
+        }
     }
 }
 
@@ -195,7 +204,7 @@ func hexDump(_ d: Data) -> String {
 struct HDMacApp: App {
     init() { NSApplication.shared.setActivationPolicy(.regular) }
     var body: some Scene {
-        WindowGroup { ContentView() }.windowResizability(.contentMinSize)
+        WindowGroup { ContentView() }.windowResizability(.contentMinSize).defaultSize(width: 1180, height: 940)
     }
 }
 
