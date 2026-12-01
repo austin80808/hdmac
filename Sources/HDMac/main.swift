@@ -64,7 +64,9 @@ struct ContentView: View {
                             Toggle("All cards on port", isOn: $m.allCards)
                         }
                         HStack {
-                            Button("Read from card") { Task { await m.readParams() } }
+                            Button("Detect lamp boards") { Task { await m.blockRead(.lampBoards) } }
+                            Button("Read card IDs") { Task { await m.blockRead(.cardIDs) } }
+                            Button("Read params (legacy)") { Task { await m.readParams() } }
                             Button("Open file…") { m.openSnapshot() }
                             Button("Save file…") { m.saveSnapshot() }.disabled(m.snapshot == nil)
                             Spacer()
@@ -78,7 +80,7 @@ struct ContentView: View {
                                 .frame(height: 120)
                         }
                     } header: { Text("Receiving-card parameters") } footer: {
-                        Text("Sent as FPGA frames, normally over USB serial (serial:/dev/cu.…@115200). Read-back and save use legacy codes that HDSet 4.0.39 never sends, so current cards may not answer.")
+                        Text("Sent as FPGA frames, normally over USB serial (serial:/dev/cu.…@115200). Lamp-board detect and card-ID read follow HDSet 4.0.39 exactly. Params read/write use legacy codes that 4.0.39 never sends, so current cards may not answer.")
                     }
                 }
                 .formStyle(.grouped)

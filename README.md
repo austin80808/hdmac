@@ -52,6 +52,8 @@ open dist/HDMac.app
 | `id -c CONN` | Device ID: VP `0xAA`, falling back to JSON `GetDeviceID` |
 | `probe -c CONN` | VP `0x0000` device-info probe; on serial without `@BAUD` it tries 115200, then 256000 like HDSet |
 | `brightness -c CONN --set PCT --yes` | VP `0xA9` brightness (VP6/8/10/12, VP2060/3060/4060, VP620A/820A). Other models use sending-card command 0x13, not yet decoded |
+| `lamp-boards -c CONN --port P --card N` | Lamp-board flash detect and read-back, exactly as HDSet 4.0.39 does it (0x1405 arm, then 0x1C05 for blocks 0 to 7) |
+| `card-ids -c CONN --port P --card N` | Receiving-card ID / flash-ID read (0x1407 arm, barrier, then 0x1C07 for blocks 0 to 7) |
 | `read -c CONN --port P --card N -o F.json` | Read receiving-card parameters into a snapshot |
 | `write -c CONN --port P --card N\|all -i F.json [--save] --yes` | Write to RAM; `--save` also writes card flash |
 | `diff A.json B.json` | Byte diff of two snapshots |

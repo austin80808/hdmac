@@ -69,6 +69,19 @@ do {
     check("reply port 0xF9 -> 1", FPGAFrame(b0: 3, b1: 0xF9).replyPort == 1)
 }
 
+// Lamp-board read examples from docs/PROTOCOL.md (CRCs via zlib).
+do {
+    let arm = BlockRead.lampBoards.setupFrames(CardAddress(port: 1, card: 3))[0].encode()
+    check("0x1405 arm CRC cb8d074f", arm.count == 533 && arm.suffix(4) == Data([0x4F, 0x07, 0x8D, 0xCB]))
+    let rd = BlockRead.lampBoards.readFrame(CardAddress(port: 1, card: 3), block: 0).encode()
+    check("0x1C05 read CRC 6de32382", rd.count == 37 && rd.suffix(4) == Data([0x82, 0x23, 0xE3, 0x6D]))
+    check("blocks needed 31 -> 1, 32 -> 2, 255 -> 8", BlockRead.blocksNeeded(31) == 1 && BlockRead.blocksNeeded(32) == 2 && BlockRead.blocksNeeded(255) == 8)
+    var b0 = Data(count: 512); b0[0] = 33; b0[4] = 0x5A; b0[5] = 0xA5
+    let b1 = Data(repeating: 0xEE, count: 512)
+    let r = try? BlockRead.parse([0: b0, 1: b1])
+    check("parse 33 records across 2 blocks", r?.records.count == 33 && r?.records.last == Data(repeating: 0xEE, count: 16))
+}
+
 // Serial probe literal from 0xb23a60.
 check("probe frame", VPFrame(command: VPCommand.probe).encode() == Data(hex: "56 50 00 08 00 00 00 00 00 ae aa"))
 check("brightness A9 50% frame", VPCommand.brightnessA9(percent: 50, auto: false).encode() == Data(hex: "56 50 00 08 00 a9 00 03 03 32 00 01 8f aa"))

@@ -93,6 +93,14 @@ public final class SimulatedController: @unchecked Sendable {
             return [fb(r.w1, r.b2, Data())]
         case (.control?, FPGAControl.probeReceivingCard.rawValue):
             return (0..<UInt8(cardsPerPort)).map { fb(r.w1, $0, Data()) }
+        case (.control?, 0x1C05), (.control?, 0x1C07):
+            // Three 16-byte records in block 0; magic 5A A5 at [4..5].
+            guard r.w2 == 0 else { return [] }
+            var d = Data(count: 512); d[0] = 3; d[4] = 0x5A; d[5] = 0xA5
+            for i in 0..<3 { for j in 0..<16 { d[0x10 + i * 16 + j] = UInt8((r.w1 == 0x1C05 ? 0x10 : 0x70) + i * 16 + j) } }
+            return [FPGAFrame(b0: FPGAClass.feedback.rawValue, b1: 0xF8 | (r.b1 & 7), b2: r.b2, w1: BlockRead.replyCode, w2: r.w2, data: d)]
+        case (.paramData?, 0x1405), (.paramData?, 0x1407), (.control?, 0):
+            return []   // arm / barrier: no reply
         case (.paramData?, let block):
             for a in targets(r.b1, r.b2) { ram[a, default: [:]][block] = r.data }
             return [fb(r.w1, r.b2, Data())]

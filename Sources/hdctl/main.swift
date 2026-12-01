@@ -13,6 +13,10 @@ Find and inspect
 Brightness (writes — need --yes)
   hdctl brightness -c CONN --set PCT [--auto] --yes     VP 0xA9 (VP-series boxes; others use cmd 0x13, not decoded)
 
+Receiving-card reads (HDSet 4.0.39's own sequences; FPGA frames, normally over USB serial)
+  hdctl lamp-boards -c CONN --port P --card N     Lamp-board flash detect + read-back (0x1405 / 0x1C05 x8)
+  hdctl card-ids    -c CONN --port P --card N     Card ID / flash-ID read (0x1407 + barrier / 0x1C07 x8)
+
 Receiving-card parameters  (FPGA frames over USB serial. Uses legacy codes W1=2/3, which HDSet 4.0.39 never sends,
                             so current cards may not answer. See docs/PROTOCOL.md "Transport, read-back loop".)
   hdctl read  -c CONN --port P [--card N] -o FILE.json       Read back into a snapshot file
@@ -161,6 +165,13 @@ case "diff":
         }
     }
     print(n == 0 ? "Identical (\(x.count) bytes)." : "\(n) byte(s) differ.")
+
+case "lamp-boards", "card-ids":
+    let a = cardAddress(rest)
+    let kind: BlockRead = cmd == "lamp-boards" ? .lampBoards : .cardIDs
+    let r = await withController(rest) { try await $0.blockRead(kind, a) }
+    print("\(kind.label), \(a): \(r.count) record(s) (field layout not decoded yet)")
+    for (i, rec) in r.records.enumerated() { print(String(format: "  %3d  ", i) + rec.spacedHex) }
 
 case "decode":
     let data: Data

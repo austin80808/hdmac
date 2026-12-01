@@ -66,6 +66,17 @@ public final class SessionModel: ObservableObject {
         }
     }
 
+    public func blockRead(_ kind: BlockRead) async {
+        let a = address.card == CardAddress.allCards ? CardAddress(port: address.port, card: 0) : address
+        await run("\(kind.label.capitalized), \(a)") { c in
+            let r = try await c.blockRead(kind, a)
+            await MainActor.run {
+                self.note("   \(r.count) record(s); field layout not decoded yet")
+                for (i, rec) in r.records.enumerated() { self.note(String(format: "   %3d  ", i) + rec.spacedHex) }
+            }
+        }
+    }
+
     public func writeParams(save: Bool) async {
         guard let s = snapshot else { return }
         let a = address

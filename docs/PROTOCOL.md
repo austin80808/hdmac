@@ -600,3 +600,127 @@ Selection in the send dispatchers `FUN_00cdfa20` (value changed) and `FUN_00cdfd
 3. Baud used for COM FPGA traffic per model; where `deviceinfo.xml` `ConnectType` is parsed into a `ConnectConfigStrucCom`.
 4. Offsets of MAC / firmware / model inside the type-4 datagram (`HScanAsynchronousCard::updateOldInformation`) and of FPGA/MCU/TV version bytes inside the VP cmd-0 reply (`0xbdfbfb`..`0xade1c0`).
 5. Meaning of `tyVPStatus` values and of W1 high-byte flags (`0x14xx` vs `0x1cxx`).
+
+## Current receiving-card codes (0x14xx / 0x1Cxx)
+
+Static analysis only (same `HDSet.exe`, SHA-256 `eafa7d3a...2cab1`; no hardware, no capture). Tags: **[observed]** read from code/data, **[inferred]**, **[unknown]**. Every address is a virtual address of this binary and every claim comes from a local `llvm-objdump` disassembly plus PE parsing in `python3 -I` (**[L]**, no REA Evidence ID; re-check any address with `read_function_instructions`). CRCs below are `zlib.crc32` over the body (`B0..data`), little-endian, computed with `python3 -I`; frames are constructed from the builder layout, not captured. This section supersedes the T2 table captions and T7 item 5 above where it says so.
+
+### K0. Headline
+
+1. **[observed] The 0x14xx / 0x1Cxx codes are not the receiving card's basic-parameter / scan / gamma upload.** They carry five things only: correction-coefficient view/save (0x1401..0x1404), lamp-board ("FLASH") detection and read-back (0x1405 + 0x1C05), lamp-board layout/ID read and write (0x1406, 0x1C06, 0x1408, 0x1420, 0x1430) and card ID / flash-ID read (0x1407 + 0x1C07). "FLASH" in the task captions means the per-module flash chips of the lamp boards ("FlashArrangement" dialog: flash control size, rows/columns, bus order, "Flash Check", "Solidify to MCU"), not the receiving card's own parameter flash.
+2. **[observed] No FPGA-frame call site in this build carries a basic-parameter, scan-table or gamma blob.** All 79 call sites of the two builders were enumerated in T2; their W1 set is closed (0x1/0x4/0x8/0x22/0x4643/0x440/0x441/0x460/0x1300/0x1401..0x1408/0x1420/0x1430/0x1C05..0x1C07/0x1D12). The only FPGA traffic reachable from the receiving-card parameter window (`HParameterSettings`) is 0x1420/0x1430 (K5).
+3. **[inferred] The main parameter send / read-back / save therefore goes through the device-manager path (`HDeviceDataControl`, VP frames and/or a device-object data stream), not through W1=2/3 and not through 0x14xx.** Its exact wire frames were **not recovered** (K6). Do not implement "read back / send / save the parameter set" from 0x14xx codes.
+
+### K1. 0x14xx vs 0x1Cxx pairing (proof)
+
+Rule **[observed + inferred]**: `0x14NN` = **B0=2 "send parameter segment"**, one 512-byte data block, an arm / write / trigger step. `0x1CNN` = **B0=1 "control" frame** (16-byte data field, all zero), W2 = **block number**, a read-back request of the result of `0x14NN`. `0x1CNN = 0x14NN | 0x0800` for NN = 05..07 **[observed pattern]**. Replies to every 0x1C0x request carry **W1 = 0xE280** (not 0x1C0x) **[observed]**.
+
+| Evidence | Where [L] |
+|---|---|
+| `0x1405` sent once (B0=2, data `QByteArray(0x200, 0)`, W2=0) then **eight** `0x1C05` frames with W2 = loop counter 0..7 (`cmp [ebp+0x28], 8 ; jl`) | `0x930340`: `0x930a29` (0x1405), `0x930af4` (0x1C05), loop end `0x930c2b` |
+| `0x1407` sent once (B0=2, 512 zero bytes, port 0, B2 0xFF), then a B0=1 barrier frame, then for each (port, card) **eight** `0x1C07` frames with W2 = 0..7 (`cmp eax, 8 ; jl` at `0x946487`) | `0x945ea0`: `0x94604a`, `0x946081`, `0x946367` |
+| All three reply consumers compare the reply W1 with **0xE280** and match reply B1 == request port, reply B2 == request card index | `0x92df40` (`0x92e2d0`), `0x947e50` (`0x9480b9`), `0xbe15b0` (`0xbe16b9`: `QMap`-style fetch of replies for W1 0xE280) |
+| `0x1406` / `0x1408` are B0=2 *writes* (lamp-board ID set, caller-supplied 512-byte block); `0x1C06` is the matching read-back request (no `0x1406` precedes it) | `0x94ddc0`, `0x945310` (`0x945684`), `0xbe29a0` (`0xbe2d56`) |
+
+RAM vs flash: **[unknown]**. No frame field or call site separates them; the flag in the high byte (0x08) is not interpreted anywhere (only equality compares on the full W1). "Solidify to MCU" in the FlashArrangement dialog is slot `0xa210e0`, and it sends 0x1420 + 0x1430 (K5); whether those land in flash is **not proven**.
+
+### K2. Request frames, per step
+
+Frame (T1/C4): `55`x7 `D5` | `B0 B1 B2 W1(BE) W2(BE) LEN(BE)` | data | CRC32 LE. B1 = sending-card network port (0 = all ports / broadcast, with B2 0xFF), B2 = receiving-card index in the port (0xFF = all). B0=2 frames are 533 bytes (LEN 0x0200), B0=1 frames with empty data 37 bytes (LEN 0x0010). Builders: `0x55b2f0` (B0=2: `out, serial=0, port, idx, W1, data, W2`), `0x55aad0` (B0=1: `out, serial=0, port, idx, W1, W2`). Per-message fields (T1): `msg+0x1c` response timeout ms, `msg+0x20` collect window ms.
+
+| Step | Fn / sites [L] | B0 | B1 / B2 | W1 | W2 | Data | Frames | `+0x1c` / `+0x20` |
+|---|---|---|---|---|---|---|---|---|
+| FLASH detect arm, single card | `0x930340` (`0x930a29`); clone `0xa21f90` (`0xa22684`) | 2 | port, card | 0x1405 | 0 | 512 x 00 | 1 | default / **2000** (`0x7d0`) |
+| FLASH detect read | `0x930340` (`0x930af4`); `0xa21f90` | 1 | port, card | 0x1C05 | **0..7** | none (16 x 00) | 8 | **500** (`0x1f4`) / default |
+| same, modes "all cards on one port", "several ports", "all ports broadcast" | the other 0x1405/0x1C05 pairs in `0x930340`/`0xa21f90`/`0x945310` | 2 / 1 | B2 = 0xFF for "all cards"; port 0 + B2 0xFF for broadcast | 0x1405 / 0x1C05 | 0 / 0..7 | as above | per port | as above; the last task of a run is flagged "(last task)" in its caption |
+| Card ID / flash-ID arm | `0x945ea0` (`0x94604a`) | 2 | port 0 / 0xFF | 0x1407 | 0 | 512 x 00 | 1 | default / default |
+| barrier | `0x945ea0` (`0x946081`), `0x94ddc0` (`0x94df86`) | 1 | 0 / 0 | 0 | 0 | none | 1 | flags `+0x2c=1 +0x24=0 +0x26=1 +0xb8=1`, `+0x20 = 500`; pure sequencing message |
+| Card ID / flash-ID read | `0x945ea0` (`0x946367`) | 1 | port, card (list order) | 0x1C07 | **0..7** | none | 8 per card | **1000** (`0x3e8`) |
+| Layout read-back | `0xbe29a0` (`0xbe2d56`), `0x945310` (`0x945684`) | 1 | port, card | 0x1C06 | loop counter [inferred, same shape as 0x1C05/0x1C07] | none | per block | **100** (`0x64`) in `0xbe29a0` |
+| Layout / ID write | `0x94ddc0` (`0x94df00` 0x1406 with 512 x 00; `0x94eb3b`, `0x94ecb1` 0x1408 with caller data) | 2 | 0xFF (0x1406) / port, card (0x1408) | 0x1406 / 0x1408 | 0 / caller | 512 B | 1 per target | [unknown] |
+| Set lamp-board layout | `0x8ade90` (`0x8ae223` 0x1420, `0x8ae46e`, `0x8ae5c9` 0x1430); clones `0xa210e0`, `0xb5cd70` | 2 | port, card, one frame per list entry of the screen model (`RecvSendModel`) | 0x1420 then 0x1430 | 0 (0x1420, observed `push 0`); 0x1430 not checked | 512 B per frame, built from the model; content layout [unknown] | N per entry | `+0x20` = **34** (`0x22`) for all but the last frame, **500** for the last |
+| Correction view/save | `0x92fd70` (0x1401), `0x92f7a0` (0x1402), `0x92f1c0` (0x1403), `0x92ebe0` (0x1404) | 2 | per selected card from list `receiverCardInfo` | 0x1401..0x1404 | 0 | 512 x 00 (`QByteArray(0x200,0)`, `0x930150` pattern) | 1 per card | default; progress text "Instructions are being sent. Please wait...." |
+
+Inter-frame pacing is not a fixed delay: the worker `0x54a810` sends one queued message, waits for replies up to `+0x1c`, then keeps collecting for `+0x20` after the first reply, and sleeps 10 ms while idle (T1) **[observed shape]**. The 0x1420 loop's 34 ms vs 500 ms is the only per-step value that looks like a pacing choice **[inferred]**.
+
+Worked frames (constructed, not captured):
+
+```
+0x1405 arm, port 1, card 3 (533 B, CRC32 0xcb8d074f)
+55 55 55 55 55 55 55 d5 | 02 01 03 14 05 00 00 02 00 | 00*512 | 4f 07 8d cb
+0x1C05 read, port 1, card 3, block 0 (37 B, CRC32 0x6de32382)
+55 55 55 55 55 55 55 d5 | 01 01 03 1c 05 00 00 00 10 | 00*16 | 82 23 e3 6d
+0x1C05 same, block 7 (CRC32 0x27dda8c9)
+55 55 55 55 55 55 55 d5 | 01 01 03 1c 05 00 07 00 10 | 00*16 | c9 a8 dd 27
+0x1C05 broadcast, all ports, all cards, block 0 (CRC32 0xe1ea0594)
+55 55 55 55 55 55 55 d5 | 01 00 ff 1c 05 00 00 00 10 | 00*16 | 94 05 ea e1
+0x1407 arm, port 0, all cards (533 B, CRC32 0xd9b15067)
+55 55 55 55 55 55 55 d5 | 02 00 ff 14 07 00 00 02 00 | 00*512 | 67 50 b1 d9
+barrier (CRC32 0x5b1507fc)
+55 55 55 55 55 55 55 d5 | 01 00 00 00 00 00 00 00 10 | 00*16 | fc 07 15 5b
+0x1C07 read, port 1, card 0, block 0 (CRC32 0xffc21bc2) / block 7 (CRC32 0xb5fc9089)
+55 55 55 55 55 55 55 d5 | 01 01 00 1c 07 00 00 00 10 | 00*16 | c2 1b c2 ff
+55 55 55 55 55 55 55 d5 | 01 01 00 1c 07 00 07 00 10 | 00*16 | 89 90 fc b5
+0x1C06 read, port 1, card 0, block 0 (CRC32 0x6018985c; W2 inferred)
+55 55 55 55 55 55 55 d5 | 01 01 00 1c 06 00 00 00 10 | 00*16 | 5c 98 18 60
+0x1420 set layout, port 1, card 0, data placeholder 512 x 00 (CRC32 0x47ed281e)
+55 55 55 55 55 55 55 d5 | 02 01 00 14 20 00 00 02 00 | 00*512 | 1e 28 ed 47
+0x1401 view receiving-card correction, port 1, card 0 (CRC32 0x462256ee)
+55 55 55 55 55 55 55 d5 | 02 01 00 14 01 00 00 02 00 | 00*512 | ee 56 22 46
+0x1403 save correction to receiving card, port 1, card 0 (CRC32 0x7c85be8a)
+55 55 55 55 55 55 55 d5 | 02 01 00 14 03 00 00 02 00 | 00*512 | 8a be 85 7c
+```
+
+### K3. B0=3 reply layout and reassembly
+
+**Reception [observed, L].** `0x55c900` is the per-message receive callback installed by `0x55ad90`. It runs the frame parser (`0x554200` plain, `0x5542c0` X60 when the global mode `0x5612d0 == 1`) over the RX buffer (R4: CRC OK = status 0), wraps each parsed frame in a `shared_ptr<FPGAProtocol>` (`0x554b40`) and stores it in the **message's map at `msg+0xa8`, keyed by the reply's W1** (key = object `+0x30`, `0x554fd0` = `operator[]`), as a vector of frames. It does not filter by W1; a second map at `msg+0xd0` is keyed by the string property `"BroadcastIndex"` for the broadcast / serial rewrite (T1). Completion handlers then fetch the frames for one W1 with `0x556460(out, W1, 0)`.
+
+**Matching [observed].** The per-dialog callbacks (`0x92df40` flash detect, `0x947e50` card ID, `0xbe15b0` layout) accept a reply only if all hold: request B0 is not 2 (it is a `0x1C0x` control request), reply **W1 == 0xE280**, reply B1 == request port, reply B2 == request card index. Replies are not matched by a sequence number; the request W2 (block number) is not compared with the reply W2 in the code read **[unknown for the reply W2 meaning; the code only tests reply W2 != 0 at `0x92e396`]**.
+
+**Data layout of an 0xE280 reply block [observed from `0x92e437..0x92e4b9`, `0x948276..0x9482a9`, `0xbe18d8..0xbe1977`, `0xbe19f8`].** 512-byte data per block (LEN 0x0200), request W2 selects the block:
+```
+block 0:  [0x00] N        = number of 16-byte records (u8, so N <= 255)
+          [0x01..0x03]  header bytes, read by 0xbe15b0 (meaning unknown)
+          [0x04] 0x5A, [0x05] 0xA5   magic; the callbacks reject the block otherwise
+          [0x06..0x0F]  unknown
+          [0x10..)      records 0..30   (16 bytes each, 31 records)
+block k>=1: [0x00..)    records 31+32(k-1) .. 31+32k-1  (16 bytes each, 32 records)
+blocks needed = 1 if N <= 31 else (N >> 5) + 1     (255 = 31 + 7*32 fits the 8 requests W2 = 0..7)
+```
+The callback computes the needed block count from block 0 and marks the already-queued surplus W2 requests dropped (`byte [msg+0x25] = 0` at `0x92e554`, `0x9482d9`). Record fields for the lamp-board layout (0x1C06, parsed by `0xbe26a0`) and the flash-ID record (0x1C07) are **[unknown]**.
+
+**Success / failure [observed + inferred].** The frame has no status byte. Success = at least one valid 0xE280 frame with the expected port/card and the 0x5A 0xA5 magic before the message timeout (`+0x1c`) expires; failure = timeout callback (`0x55b7a0` -> dialog), CRC failure (R4 status 3, silently drops the frame) or a block without the magic. The window messages `0x4/0x5` ("send ok / failure", `0xb52300`) and "Read back timeout" (`0xb52814`) are UI wrappers.
+
+Unrelated reply codes: W1 == 0x4 counts "send card status feedback" frames in the same callbacks (`0x92e3cc`, `0x9481b7`); W1 0xE290 is checked in `0x8ea280` (not examined).
+
+### K4. Where the "Send / Save / Read back" buttons of the receiving-card window really go
+
+The receiving-card parameter window is `HParameterSettings` (moc class, metaobject `0x14e7350`, static metacall `0xd4f260`); slot addresses below come from its jump table `0xd4f6dc` **[observed, L]**:
+
+| UI action (slot) | Handler | What it reaches [L] |
+|---|---|---|
+| Send (`on_send_clicked`, idx 10) | `0x8ab0f0` -> `0x8b0880` -> `0x8ad9a0` (normal) / `0x8a0200` + timer `0x7c2c60` (1500 ms; "Sending construct box data...") | UI-model updates and device-manager (`0xbd5970`) calls; **no FPGA builder call** in the 3-level call tree. Scan-count check: "The Board scan count exceed limit,please readjust the basic parameters" (`0x8b0abc`) |
+| Solidify (`on_btn_curing_clicked`, idx 27) | `0x8a9080` -> `0x8b0470` | first click (`[this+0xea48] == 0`, list non-empty): state := 2, then **`0x8ade90` = 0x1420 + 0x1430 frames** (K2); otherwise `0x89f750` ("Erasing network", "Erasing construct box data...") or `0x89e4f0`; prompt "Receive card parameters have changed, Whether to solidify the parameters to hardware" at `0x8a5fa0` / `0xb4d3c0` |
+| Read back parameters (`on_Read_back_recvParamter`, idx 14) | `0x8a8de0` -> `0x89ada0` | UI-side only |
+| Read back connection (`on_Read_back_connection`, idx 15) | `0x8a8c70` | **VP frame, command 0x96, payload `02 01`** (two `QByteArray::append` of 2 then 1; send with timeout 0x1770, target 0xFFFE via `0xbd9460`), then state `0xbd9350` for pending command 0x3A. Constructed: `56 50 00 08 00 96 00 02 02 01 01 49 aa` (sum16 0x0149) **[L; payload byte order inferred from the append order]** |
+| Completion messages | `on_DeviceDataControlStatus` (idx 20) `0x8a69b0` | "send ok", "send failure", "Read back is completed", "Read back timeout", "Construct box data erase/send timeout": status values 0x119..0x11B (R4) |
+| FlashArrangement "Solidify to MCU" (`on_pushButton_SolidifyToMCU_clicked`, class metaobject `0x14e7968`, idx 17) | `0xa210e0` | 0x1420 + 0x1430 ("任务:设置灯板排布参数") |
+| FlashArrangement "Flash Check" (idx 14) | `0xa21f90` | 0x1405 + 0x1C05 (K2) |
+
+The device-manager state machine `0xbe3f90` (jump tables `0xbea6c4`/`0xbea6f0`, pending VP commands 3..0xB4) is reachable from the Send path at call depth 2 and builds VP frames with these command ids (immediates before `0xc72210` calls, [L]): 0x0, 0x1, 0x45, 0x6a, 0x6b, 0xb7, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10, 0x11, 0x1c, 0x1d, 0x70, 0x83, 0x30, 0x17, 0x75, 0x76, 0x41, 0x7f, 0x80, 0x8b, 0x8c, 0x19, 0x91, 0x93, 0x4e, 0xa1, 0xa3, 0xa4, 0xad, 0xb3, 0x90 (plus internal 0x201/0x202). Which of them carry the parameter blob, and the device-side data-stream signals `SendDataStep(qint64)` / `SendDataFinish()` it connects, were **not traced**. Strings in `0xb79720` ("BoxHwConfig", "OfflineCardParamData", "ConstructBoxData", "SaveToCard", "ParaReadback", "Action", "Value") show a keyed key/value layer on top of that machine **[observed names]**.
+
+### K5. The save ("solidify") steps that are proven
+
+1. **Lamp-board layout save**: `0x1420` then `0x1430` (B0=2, 512-byte frames, one per model entry), from FlashArrangement "Solidify to MCU" (`0xa210e0`), the screen interface (`0x8ade90`, also reached from HParameterSettings "curing") and the receiver-parameter interface (`0xb5cd70`) **[observed]**. Reply handling for these: not found; completion is timer / UI driven **[unknown]**.
+2. **Correction coefficients**: 0x1403 (receiving card) and 0x1404 (lamp board) are the "save" tasks ("保存校正系数到接收卡 / 灯板"), 0x1401 / 0x1402 the "view" tasks **[observed captions, `0x92f1c0`, `0x92ebe0`, `0x92fd70`, `0x92f7a0`]**. The 512-byte data is all zero in the call sites read; where the coefficient values would be sent from is **[unknown]**.
+3. B0=1 W1=3 ("control packet to save parameters") remains unused by any caller (T2).
+
+### K6. Source of the parameter blob (configDLL6619)
+
+**[observed, L + PE import table]** `HDSet.exe` imports from `configDLL6619.dll`: `loadConfigBuffer6619` (IAT `0xf7c3bc`, thunk `0xd68c18`), `GetGenParamBufLen6619` (`0xf7c3b8`, thunk `0xd68c1e`), `GetGenParamToBuf6619` (`0xf7c3b4`, thunk `0xd68c24`), `GetSimpleDriveParamBufLen6619` (`0xf7c548`) and `GetSimpleDriveParamToBuf6619` (`0xf7c54c`). **`getConfigBuffer6619` is not imported.** The callers are `0x853e30`, `0x8540b0`, `0x854420`, `0x86b130`, `0x86b550` (load), `0x84b300`, `0x84b800`, `0x84bcf0`, `0x865e10`, `0x866820`, `0x8679d0`, `0x86a9d0` (length/buffer) and `0x84b800`, `0x867390` (simple drive). Their string pools are `\public\pm1`, `\p_wsp.dat`, `pm.dat`, `\pm_16.dat`, `dm0.txt`, `bit.txt`, `%08X,\n`, `%02X,%02X,%02X\n` and (`0x86a9d0`) `HLS9929Settingon_Export_clicked`, "save file", i.e. they **write LED-driver-chip register images to files** (export). None of them reaches an FPGA or VP builder. The buffer length comes from `GetGenParamBufLen6619` at run time; the size is **[unknown]**. So a read-back blob cannot be shown to equal a configDLL6619 buffer, and no write-back-unchanged path exists in this binary.
+
+### K7. What to implement, and remaining unknowns
+
+Implementable now (all **[observed]** frame shapes): lamp-board / card-ID / flash-ID read (K2 rows 1-2, 6), correction view/save commands (0x1401..0x1404), lamp-board layout write (0x1420/0x1430), reply parse (K3), and the VP 0x96 "read back connection" request. Frame transport is the COM port of T1.
+
+Unknown, in priority order: (1) the frames that carry the receiving card's basic parameters, scan table, gamma and their save: trace `0xbe3f90` cases for pending commands 0xa..0x11 and 0x19/0x93 and the device-object stream behind `SendDataStep`; (2) record layouts of the 0xE280 blocks (lamp-board layout, flash ID) and the 0x1420/0x1430/0x1408 request data; (3) the reply W2 meaning, W1 0xE290, and any reply to 0x1420/0x1430/0x1401..0x1404; (4) RAM vs flash for every code; (5) the data of the correction-coefficient frames (all-zero in the call sites read); (6) `ExProtoMsg` / `on_ExProtocolFeedBack` (a HParameterSettings slot) was not traced and may be the real extended parameter protocol.

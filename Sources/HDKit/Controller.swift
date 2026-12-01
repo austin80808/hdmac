@@ -84,6 +84,18 @@ public actor Controller {
         return got
     }
 
+    /// Gathers FPGA frames that arrive within `window`, returning early once `until` is satisfied.
+    func collect(for window: Duration, until: ([FPGAFrame]) -> Bool = { _ in false }) async throws -> [FPGAFrame] {
+        let deadline = ContinuousClock.now + window
+        var got: [FPGAFrame] = []
+        while true {
+            for s in FrameScanner.scan(pending) { if case .fpga(_, _, let f) = s { got.append(f) } }
+            pending = Data()
+            if until(got) { return got }
+            guard try await read(until: deadline) else { return got }
+        }
+    }
+
     // MARK: Features
 
     public func deviceID() async throws -> String {

@@ -68,11 +68,23 @@ public extension FPGAFrame {
         FPGAFrame(b0: FPGAClass.paramData.rawValue, b1: a.port, b2: a.card, w1: block.rawValue, w2: group, data: data)
     }
 
+    /// Codes recovered from HDSet 4.0.39 call sites ("Current receiving-card codes").
+    static let knownCodes: [UInt16: String] = [
+        0x1300: "receiver test", 0x1401: "correction coeff. view", 0x1402: "correction coeff. view",
+        0x1403: "correction coeff. save", 0x1404: "correction coeff. save",
+        0x1405: "lamp-board flash arm", 0x1C05: "lamp-board flash read",
+        0x1406: "lamp-board layout", 0x1C06: "lamp-board layout read", 0x1408: "lamp-board ID write",
+        0x1407: "card ID arm", 0x1C07: "card ID read",
+        0x1420: "lamp-board layout set", 0x1430: "lamp-board layout commit",
+        0xE280: "block reply",
+    ]
+
     /// Replies encode the port as 0xF8 | p (FUN_00552da0); ports above 0x40 read as 0.
     var replyPort: UInt8 { b1 & 0xF8 == 0xF8 ? b1 & 0x07 : (b1 > 0x40 ? 0 : b1) }
 
     var label: String {
-        switch FPGAClass(rawValue: b0) {
+        if let k = Self.knownCodes[w1] { return k }
+        return switch FPGAClass(rawValue: b0) {
         case .control: FPGAControl(rawValue: w1)?.label ?? String(format: "control 0x%04X", w1)
         case .paramData: FPGAParamBlock(rawValue: w1)?.label ?? String(format: "param block 0x%04X", w1)
         case .feedback: String(format: "feedback 0x%04X", w1)
