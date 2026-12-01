@@ -4,7 +4,11 @@
 
 A native macOS replacement for three jobs of Huidu's Windows-only **HDSet** (V4.0.39.16): finding controllers, setting brightness, and reading, saving and writing receiving-card parameters. The protocol was reverse-engineered from HDSet.exe by static analysis; see [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
-![HDMac connected to the hdsim simulator: device found, device ID read, receiving-card parameters read back](docs/media/hdmac-app.png)
+<p>
+<img src="docs/media/hdmac-app.png" width="640" alt="HDMac on macOS, connected to the hdsim simulator: device found, device ID read, receiving-card parameters read back">
+&nbsp;
+<img src="docs/media/hdmac-ios.png" width="190" alt="HDMac on iPhone (iOS simulator): controller found by search, device ID read">
+</p>
 
 > **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. The meaning of some commands is still inferred, and so is which link carries receiving-card frames. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
 
@@ -16,6 +20,18 @@ swift run hdcheck          # protocol self-checks
 ```
 
 Needs only the Xcode Command Line Tools (Swift 6), on macOS 14 or later.
+
+## iPhone / iPad
+
+The same library runs on iOS 17 and later (`iOS/`, an XcodeGen project). It connects over the network only, because iOS doesn't let apps open USB-serial adapters. Search works in the simulator. On a real device, broadcast search needs Apple's [multicast entitlement](https://developer.apple.com/contact/request/networking-multicast); until Apple grants it, type the controller's IP.
+
+```bash
+cd iOS && xcodegen
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project HDMobile.xcodeproj \
+  -scheme HDMobile -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build build
+```
+
+To install on your own iPhone, open `iOS/HDMobile.xcodeproj` in Xcode, set your team under Signing, and run.
 
 ## Try it without hardware
 

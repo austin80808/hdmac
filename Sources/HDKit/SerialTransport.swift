@@ -1,6 +1,8 @@
 import Foundation
 import Darwin
 
+#if os(macOS)
+
 /// USB-serial (CH34x / CP210x) via POSIX termios. Raw 8N1, no flow control.
 public final class SerialTransport: Transport, @unchecked Sendable {
     public let label: String
@@ -65,3 +67,4 @@ public final class SerialTransport: Transport, @unchecked Sendable {
             .map { "/dev/" + $0 }.sorted()
     }
 }
+#endif

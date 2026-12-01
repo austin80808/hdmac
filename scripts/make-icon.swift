@@ -1,5 +1,5 @@
 // Renders the HDMac logo: an LED-matrix tile whose lit pixels spell "HD" over a sunrise gradient.
-// Usage: swift scripts/make-icon.swift OUT.png [SIZE]
+// Usage: swift scripts/make-icon.swift OUT.png [SIZE] [--ios]   (--ios: full-bleed square, iOS masks the corners)
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -8,14 +8,15 @@ import UniformTypeIdentifiers
 let args = CommandLine.arguments
 let out = args.count > 1 ? args[1] : "logo.png"
 let S = CGFloat(args.count > 2 ? Double(args[2])! : 1024)
+let ios = args.contains("--ios")
 let cs = CGColorSpace(name: CGColorSpace.displayP3)!
 let ctx = CGContext(data: nil, width: Int(S), height: Int(S), bitsPerComponent: 8, bytesPerRow: 0,
                     space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 func c(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor { CGColor(colorSpace: cs, components: [r, g, b, a])! }
 
 // macOS icon grid: 824/1024 body, centred, continuous-ish corners.
-let inset = S * 100 / 1024, body = CGRect(x: inset, y: inset, width: S - 2 * inset, height: S - 2 * inset)
-let radius = body.width * 0.225
+let inset = ios ? 0 : S * 100 / 1024, body = CGRect(x: inset, y: inset, width: S - 2 * inset, height: S - 2 * inset)
+let radius = ios ? 0 : body.width * 0.225
 let tile = CGPath(roundedRect: body, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
 // Drop shadow + panel.
@@ -85,7 +86,7 @@ ctx.drawLinearGradient(sheen, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x
 ctx.restoreGState()
 
 // Hairline edge.
-ctx.addPath(tile); ctx.setStrokeColor(c(1, 1, 1, 0.12)); ctx.setLineWidth(S * 0.004); ctx.strokePath()
+if !ios { ctx.addPath(tile); ctx.setStrokeColor(c(1, 1, 1, 0.12)); ctx.setLineWidth(S * 0.004); ctx.strokePath() }
 
 let img = ctx.makeImage()!
 let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, UTType.png.identifier as CFString, 1, nil)!

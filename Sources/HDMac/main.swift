@@ -3,88 +3,20 @@ import AppKit
 import UniformTypeIdentifiers
 import HDKit
 
-@MainActor
-final class AppModel: ObservableObject {
-    @Published var devices: [DiscoveredDevice] = []
-    @Published var searching = false
-    @Published var connSpec = "udp:127.0.0.1"
-    @Published var deviceID: String?
-    @Published var brightness: Double = 80
-    @Published var autoBrightness = false
-    @Published var family: Controller.BrightnessFamily = .a9
-    @Published var port = 0
-    @Published var card = 0
-    @Published var allCards = false
-    @Published var snapshot: ParamSnapshot?
-    @Published var log: [String] = []
-    @Published var busy = false
-    @Published var alsoProbe = "127.0.0.1"
-    @Published var confirmWrite: Bool? = nil   // nil = no dialog, else save-to-flash?
-    @Published var confirmBrightness = false
+typealias AppModel = SessionModel
 
-    var address: CardAddress { CardAddress(port: UInt8(port), card: allCards ? CardAddress.allCards : UInt8(card)) }
-
-    func note(_ s: String) { log.append("\(Date.now.formatted(date: .omitted, time: .standard))  \(s)") }
-
-    func search() async {
-        searching = true; defer { searching = false }
-        do {
-            let extra = alsoProbe.isEmpty ? [] : [alsoProbe]
-            devices = try await Discovery.search(duration: .seconds(2), extraTargets: extra)
-            note("Search found \(devices.count) controller(s)")
-        } catch { note("Search failed: \(error)") }
-    }
-
-    /// Opens a connection, runs `body`, logs every frame exchanged, closes.
-    func run(_ what: String, _ body: @escaping (Controller) async throws -> Void) async {
-        busy = true; defer { busy = false }
-        do {
-            let c = Controller(transport: try await Connect.open(connSpec))
-            do { try await body(c); note("✓ \(what)") } catch { note("✗ \(what): \(error)") }
-            for f in FrameScanner.scan(await c.capture()) { note("   " + f.summary.drop { $0 != " " }.trimmingCharacters(in: .whitespaces)) }
-            await c.close()
-        } catch { note("✗ Could not connect to \(connSpec): \(error)") }
-    }
-
-    func readID() async { await run("Device ID") { c in let id = try await c.deviceID(); await MainActor.run { self.deviceID = id } } }
-
-    func applyBrightness() async {
-        let v = Int(brightness), auto = autoBrightness, fam = family
-        await run("Brightness \(v)% (\(fam.rawValue))") { try await $0.setBrightness(v, auto: auto, family: fam) }
-    }
-
-    func readParams() async {
-        let a = address.card == CardAddress.allCards ? CardAddress(port: address.port, card: 0) : address
-        let spec = connSpec
-        await run("Read params, \(a)") { c in
-            let d = try await c.readReceivingParams(a)
-            await MainActor.run { self.snapshot = ParamSnapshot(source: spec, port: Int(a.port), index: Int(a.card), bytes: d) }
-        }
-    }
-
-    func writeParams(save: Bool) async {
-        guard let s = snapshot else { return }
-        let a = address
-        await run("Write params to \(a)\(save ? " + save to flash" : "")") {
-            try await $0.writeReceivingParams(a, block: .basic, data: s.bytes, saveToFlash: save)
-        }
-    }
-
+extension SessionModel {
     func saveSnapshot() {
-        guard let s = snapshot else { return }
-        let p = NSSavePanel(); p.allowedContentTypes = [.json]
-        p.nameFieldStringValue = "recv-port\(s.port)-card\(s.index).json"
+        guard snapshot != nil else { return }
+        let p = NSSavePanel(); p.allowedContentTypes = [.json]; p.nameFieldStringValue = snapshotFileName
         guard p.runModal() == .OK, let url = p.url else { return }
-        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
-        do { try enc.encode(s).write(to: url); note("Saved snapshot → \(url.lastPathComponent)") } catch { note("Save failed: \(error)") }
+        do { try encodedSnapshot().write(to: url); note("Saved snapshot → \(url.lastPathComponent)") } catch { note("Save failed: \(error)") }
     }
 
     func openSnapshot() {
         let p = NSOpenPanel(); p.allowedContentTypes = [.json]
         guard p.runModal() == .OK, let url = p.url, let d = try? Data(contentsOf: url) else { return }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let s = try? dec.decode(ParamSnapshot.self, from: d) { snapshot = s; note("Opened \(url.lastPathComponent) (\(s.bytes.count) bytes)") }
-        else { note("\(url.lastPathComponent) is not an HDMac snapshot") }
+        loadSnapshot(d, name: url.lastPathComponent)
     }
 }
 
@@ -193,12 +125,6 @@ struct ContentView: View {
             }
         }
     }
-}
-
-func hexDump(_ d: Data) -> String {
-    stride(from: 0, to: d.count, by: 16).map { o in
-        String(format: "%04X  ", o) + d[o..<min(o + 16, d.count)].map { String(format: "%02X", $0) }.joined(separator: " ")
-    }.joined(separator: "\n")
 }
 
 struct HDMacApp: App {

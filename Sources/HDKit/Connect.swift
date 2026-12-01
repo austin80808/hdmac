@@ -9,7 +9,12 @@ public enum Connect {
         if spec.hasPrefix("serial:") || spec.hasPrefix("/dev/") {
             let s = spec.hasPrefix("serial:") ? String(spec.dropFirst(7)) : spec
             let parts = s.split(separator: "@")
+            #if os(macOS)
             return try SerialTransport(path: String(parts[0]), baud: parts.count > 1 ? Int(parts[1]) ?? 115200 : 115200)
+            #else
+            _ = parts
+            throw TransportError.openFailed("USB serial isn't available on iOS; connect over the network")
+            #endif
         }
         var kind = NetTransport.Kind.udp
         var rest = spec
