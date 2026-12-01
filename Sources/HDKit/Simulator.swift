@@ -60,9 +60,9 @@ public final class SimulatedController: @unchecked Sendable {
         case VPCommand.brightnessA9 where r.payload.count == 3:
             brightness = Int(r.payload[1]); autoBrightness = r.payload[2] != 0
             return VPFrame(command: r.command, status: 0)
-        case VPCommand.brightness90 where r.payload.count == 2:
-            brightness = Int(r.payload[1]) * 100 / 128
-            return VPFrame(command: r.command, status: 0)
+        case VPCommand.probe:
+            // Placeholder device-info payload: 3 FPGA version bytes, then name (real layout unknown).
+            return VPFrame(command: r.command, payload: Data([0xF0, 0x01, 0x02] + Array(name.utf8)), status: 0)
         default:
             return VPFrame(command: r.command, status: 0x0001)   // unknown command
         }

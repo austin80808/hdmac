@@ -44,6 +44,7 @@ struct ContentView: View {
                     Section("Connection") {
                         TextField("Connection", text: $m.connSpec, prompt: Text("udp:HOST  ·  tcp:HOST:PORT  ·  serial:/dev/cu.X@115200"))
                         HStack {
+                            Button("Probe") { Task { await m.probe() } }
                             Button("Read device ID") { Task { await m.readID() } }
                             if let id = m.deviceID { Text(id).font(.body.monospaced()).textSelection(.enabled) }
                         }
@@ -53,14 +54,10 @@ struct ContentView: View {
                             Slider(value: $m.brightness, in: 0...100, step: 1)
                             Text("\(Int(m.brightness))%").monospacedDigit().frame(width: 44, alignment: .trailing)
                         }
-                        Picker("Command family", selection: $m.family) {
-                            Text("VP 0xA9").tag(Controller.BrightnessFamily.a9)
-                            Text("VP 0x90").tag(Controller.BrightnessFamily.b90)
-                        }.pickerStyle(.segmented)
-                        Toggle("Auto brightness (A9 only)", isOn: $m.autoBrightness).disabled(m.family != .a9)
+                        Toggle("Auto brightness", isOn: $m.autoBrightness)
                         Button("Apply brightness…") { m.confirmBrightness = true }
                     }
-                    Section("Receiving-card parameters") {
+                    Section {
                         HStack {
                             Stepper("Net port \(m.port)", value: $m.port, in: 0...15)
                             Stepper("Card \(m.card)", value: $m.card, in: 0...254).disabled(m.allCards)
@@ -80,6 +77,8 @@ struct ContentView: View {
                             ScrollView { Text(hexDump(s.bytes)).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                                 .frame(height: 120)
                         }
+                    } header: { Text("Receiving-card parameters") } footer: {
+                        Text("Sent as FPGA frames, normally over USB serial (serial:/dev/cu.…@115200). Read-back and save use legacy codes that HDSet 4.0.39 never sends, so current cards may not answer.")
                     }
                 }
                 .formStyle(.grouped)
@@ -103,7 +102,7 @@ struct ContentView: View {
             .navigationSubtitle(m.connSpec)
             .toolbar { if m.busy || m.searching { ProgressView().controlSize(.small) } }
         }
-        .confirmationDialog("Send brightness \(Int(m.brightness))% with VP 0x\(m.family.rawValue)?", isPresented: $m.confirmBrightness) {
+        .confirmationDialog("Send brightness \(Int(m.brightness))%?", isPresented: $m.confirmBrightness) {
             Button("Send") { Task { await m.applyBrightness() } }
         } message: { Text("This command was decoded from HDSet and has not been confirmed on your hardware.") }
         .confirmationDialog(m.confirmWrite == true ? "Write and save to the card's flash?" : "Write parameters to the card's RAM?",

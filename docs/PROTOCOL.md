@@ -1,5 +1,7 @@
 # HDSet V4.0.39.16 protocol notes (static analysis only)
 
+> **Read the last section first (2026-12-01).** "Transport, read-back loop and remaining gaps" supersedes earlier claims. FPGA frames travel over a `QSerialPort` (115200 8N1), not the network. HDSet 4.0.39 never sends W1=2/3 (read back / save); real callers use 0x14xx/0x1Cxx. VP 0x90 brightness is unreachable; 0xA9 is used for VP-series models, otherwise command 0x13. The serial probe is VP 0x0000, tried at 115200 then 256000 baud.
+>
 > **Correction (2026-12-01):** earlier sections that place receiving-card and brightness logic in the CASDK2 DLLs are wrong. CASDK2* is Konica Minolta's colour-analyzer SDK (CA-310/410). Receiving-card traffic uses the FPGA frame (`55`x7 `D5`, CRC-32 LE) described in the last section; brightness BF is a field in configDLL6619's parameter blob.
 
 
@@ -481,3 +483,120 @@ Findings on the brief's questions:
 4. Receiving-card readback: register layout for temperature/voltage/runtime/firmware (Msg/Task layer, `ReceivingMonitoringManage::on_task_feedback`).
 5. Brightness: slider range, flash persistence, read-back, which families use 0xA9 vs 0x90 vs 0x13, and the 0x13 payload as built by `FUN_00be3f90 case 0x13`.
 6. Qt `toJson` format used for the hdrpc request (Compact vs Indented), and how the family choice `FUN_00b2a560()` is made.
+
+## Transport, read-back loop and remaining gaps
+
+Static analysis only; same `HDSet.exe` (SHA-256 `eafa7d3a...2cab1`). Tags: **[observed]**, **[inferred]**, **[unknown]**. Evidence: `ev_` + first 12 hex (REA, re-fetchable with `get_evidence_bundle`). Claims marked **[L]** come from a local `llvm-objdump -d --x86-asm-syntax=intel` of the same file (same virtual addresses, same bytes) plus PE parsing in `python3 -I`; there is no REA Evidence ID for those, but every address can be re-checked with `read_function_instructions`/`procedure_assembly`. Helper scripts: scratchpad `tools/` (`imp.py` resolves Qt import ordinals, `dis.sh`, `dissym.py`, `b0calls2.py`). This section **corrects** earlier statements in "Receiving-card parameters" R2/R7/R9 and "Discovery" D4/D5/D7 where noted.
+
+### T1. FPGA frame transport (answer to item 1)
+
+Result: **FPGA frames go out through a `QSerialPort` (COM port, USB-CDC), not UDP, not wrapped in a VP frame.** Chain, all **[observed]** unless marked:
+
+| Step | Function | What it does | Evidence |
+|---|---|---|---|
+| build | `FUN_0055ad90` | only creator of `FPGAProtocol` (one `make_shared` site; wrappers `0x55aad0` B0=1, `0x55b2f0` B0=2; no other callers of ctors `0x5587d0`/`0x5573b0`/`0x552b40`) | [L] |
+| queue | `FUN_0054dad0` | stores `shared_from_this` into `msg+0x4c/0x50`, appends msg to a `std::list` (cap 0xFFFFFFE) | ev_4fc8ffe6d2f1, ev_42d6567c5129 (`0x54ea80` = `weak_ptr::lock`), 38 callers ev_b62f12ccf5b5 |
+| worker | `FUN_0054a810` = `MessageWorker::processMessages` (moc slot 3; moc names: signals `signal_msg_feedback(shared_ptr<MsgMeta>)`, `signal_send_bytes(QByteArray)`, `signal_send_bytes_no_wait`) | thread loop: waits on `QWaitCondition` 100 ms when queue empty; takes the front message; serialises it via `MsgMeta::getBytes` `0x5565d0` (calls `Protocol` vtable +0x34 = slot 13 -> slot 16 builder `0x554450`); emits `signal_send_bytes` (`0xd39b20`, `QMetaObject::activate` index 1) | ev_fd780b51cc69 (loop), ev_c5728eeb0f93 (`0x5565d0` callers = `0x54a810`, `0x5efe20` only) |
+| sink | `CommunicateInterface::on_send_bytes` (moc idx 2; static metacall `0xd39800` -> vtable +0x40) -> **`ComInterface::on_send_bytes` `0x547f20`** (vtable `0xf90e78` slot 16) | `if (QIODevice::isOpen(this+0x30)) QIODevice::write(this+0x30, bytes)`; `this+0x30` is an embedded `QSerialPort` (ctor `QSerialPort::QSerialPort` called from the `ComInterface` ctors `0x562d00/0x563150/0x5634e0`) | ev_7a19cee55d5a |
+| open | `ComInterface` slot 11 `0x547cf0` | reads a `ConnectConfigStruct` at `this+0xc` through virtuals (+0x24 port name, +0x2c baud, +0x30 data bits, +0x34 stop bits, +0x38 parity, +0x3c flow) into `QSerialPort::setPortName/BaudRate/DataBits/StopBits/Parity/FlowControl`, `open(ReadWrite=3)`, connects `readyRead` to lambda `0x547ec0` | [L] |
+| RX | lambda `0x547ec0` | `QIODevice::readAll()` -> `CommunicateInterface::recvData(QByteArray)` `0x54b1c0` (moc idx 5) | [L] |
+
+- Defaults (`ConnectConfigStrucCom` ctor `0x524410`, vtable `0xf8a700`): type=1, port name `"COM1"`, baud **115200** (`0x1c200`), 8 data bits, stop=1 (OneStop), parity=0 (None), flow=0 (None) **[observed, L]**. Whether another baud is set per model before `open` (e.g. 256000 for the `COM_256000` rows of `deviceinfo.xml`) was not traced; the only other baud list in the binary is `{115200, 256000}` (T4) **[unknown]**.
+- The interface factory (`0x563e50` area) switches on `ConnectConfigStruct` virtual +0x18 (type): `1` -> `ComInterface`, `3` -> `VirtualPhysicLine` (vtable `0xf8f378`; its `on_send_bytes` `0x550d60` only builds log text with `QDateTime` and strings, so it is a simulator/loopback **[inferred]**); no type-2 branch exists, so **USB-bulk and TCP/UDP devices do not receive FPGA frames through this stack [inferred from absence]**. How VP410H/VP2060-class USB-bulk devices carry FPGA/card traffic is **[unknown]** (candidates: VP frames of cmds 0x13/0x15/0xb1..0xb4 via `FUN_00be3f90`).
+- The signal->slot `connect(MessageWorker::signal_send_bytes, CommunicateInterface::on_send_bytes)` call itself was not located; the pairing rests on identical moc names `on_send_bytes` / `on_send_bytes_no_wait` **[inferred]**. Two other moc classes also have `on_send_bytes`: `ComInterface` (serial) and `VirtualPhysicLine`.
+- **UDP is not used for FPGA frames.** All `QUdpSocket::writeDatagram` sites [L]: `0x7dc02e/0x7dc896/0x7dc954/0x7dca18/0x7e4bc5` (VP broadcast 7421 and text probes 4001, section 1), `0xb9174b..0xb91d00` (`HSearchDevice` 9527 replies), and `0xa9b312` (`FUN_00a9b2b0`: loopback `QHostAddress(2)` port 7755 = local IPC, ev_546deec1602a).
+
+**Request/reply matching, timeouts, retries (all inside `MsgMeta`, size 0xE8; semantics of the fields are [inferred] from `0x54a810`, ev_fd780b51cc69, and the callers' `mov [msg+..]` stores [L])**
+
+| Field | Use | Values seen |
+|---|---|---|
+| `msg+0x1c` | per-message response timeout in ms. Compared with elapsed time since send stamp `msg+0x10` (`0x54a0c0`, ns->ms). On expiry the worker calls the timeout `std::function` (`msg+0x80`; bound member `0x55b7a0`) and `QThread::msleep(10)` | default **6000** (`0x1770`, e.g. `0x55af24`, `0x5bf27d`), 3000 (`0xbb8`), 2000, 1000, **500** (`0x1f4`, all `0x930340`/`0xa21f90` flash-detect sends), 100 (`0xbe2d6e`) |
+| `msg+0x20` | after the first reply (`msg+0xb8 = 1`) the worker keeps collecting until elapsed > this value, then flushes all replies (`msg+0xbc..0xc0` vector of `shared_ptr`, `0x54b140`) and runs the completion callback `0x54dc10` | 0 (none), 500, 1000, **2000** (`0x7d0`), 10000 (`0x5bf1f3`) |
+| `msg+0x24/0x25/0x26/0x2c/0xb8/0xd4` | sent / cancelled / flagged / ... / has-reply / done | flag semantics inferred |
+| `msg+0x28` | counter: while > 0 the worker decrements it and emits `signal_msg_feedback` (`0xd39a90`) instead of sending | meaning unknown (not a verified retry count) |
+
+- Replies are matched by the receiver, not by a sequence number: `recvData` (`0x54b1c0`) appends bytes to an RX buffer (`this+0x2c`) and offers the buffer to each pending message's receive callback (`std::function` at `msg+0x7c`, bound member **`0x55c900`**, installed by `0x55ad90`). `0x55c900` runs the frame parser (`0x554200` plain / `0x5542c0` X60, chosen by global mode `0x5612d0`) and compares properties kept in a `QMap<QString,QVariant>` (e.g. `"BroadcastIndex"`) **[observed shape; the exact comparison keys are [unknown]]**.
+- Automatic retransmission of the same frame was **not found** in the worker; callers wait for `signal_msg_feedback`/timeouts and re-issue themselves **[inferred]**.
+- Hex example (exactly what `FPGAProtocol::slot16` would write to COM, port 0, B2=0xFF, W1=8 "probe sending card", used by `0x565a40`, `0x5660c0`, `0x574a90`, `0x944cf0`, `0xb32ef0`; CRC via `zlib.crc32`; constructed, not captured):
+```
+55 55 55 55 55 55 55 d5 | 01 00 ff 00 08 00 00 00 10 | 00*16 | 86 74 2e 05     (37 bytes)
+```
+
+### T2. Receiving-card "read-back": what the code really sends (item 2) - PARTIAL, with a correction
+
+**Correction [observed, negative search]:** no call site anywhere sends B0=1 W1=2 ("read back the receiving card parameters") or W1=3 ("save"). All 79 call sites of the two builders (`0x55aad0` 38, `0x55b2f0` 41, enumerated with `tools/b0calls2.py`) pass the W1 values below as **immediates**. The printer `FUN_00553460` names (R2) therefore describe a legacy/other command set; this build's dialogs use the 0x14xx (B0=2) and 0x1cxx (B0=1) families. R2's "W1 1..5 = five parameter tables" and R9 "read = W1 2 / save = W1 3" are **not supported by any caller**; treat as unverified.
+
+Arguments are (serial=0 always, B1 port, B2 index/0xFF=all, W1, data, W2). Task captions are UTF-8 strings referenced inside the same function.
+
+| W1 | B0 | Callers | Task caption (translated) | Notes |
+|---|---|---|---|---|
+| `0x0008` | 1 | `0x565a40`, `0x5660c0`, `0x574a90`, `0x944cf0`, `0xb32ef0` | probe/detect sending card | port 0, B2 0xFF |
+| `0x0001` | 1 | `0x574a90`, `0x577330`, `0x944cf0`, `0xaa57e0` | probe receiving card (port, index loop) | R2: "probe packet for detecting the receiving card" |
+| `0x0004` | 1 | `0x5bf090` | send-card status request | R8 |
+| `0x0022` | 1 | `0xb32ef0` | ? | unknown |
+| `0x4643` | 1 | `0x5efe20`, `0x5f2700` | ? ("FC") | port 0, B2 0xFF |
+| `0x0440/0x0441/0x0460` | 1 | `0x8b51a0/0x8b4d80/0x8b55c0` | pre-stored picture view/close/save | R2 |
+| `0x1401` / `0x1402` | 2 | `0x92fd70` / `0x92f7a0` | **view** receiving-card / lamp-board correction coefficients | 512-byte data block |
+| `0x1403` / `0x1404` | 2 | `0x92f1c0` / `0x92ebe0` | **save** correction coefficients to receiving card / lamp board | |
+| `0x1405` (B0=2) then `0x1c05` (B0=1) | 2,1 | `0x930340` (16 sites), `0xa21f90` (16, clone), `0x945310` | FLASH detect: single card on one port / all cards on one port / all ports broadcast (B2 0xFF) / several ports / several cards; each task names "(last task)" for the final one | `0x1c05` carries W2; timeouts `+0x1c=500`, `+0x20=2000` |
+| `0x1c06` (B0=1) | 1 | `0x945310`, `0xbe29a0` | request read-back of lamp-board layout (ID) params | |
+| `0x1406`, `0x1408` (B0=2) | 2 | `0x94ddc0` | send lamp-board ID set data ("Sending the light panel ID") | data = `QByteArray(0x200,0)` or caller data |
+| `0x1407` (B0=2) + `0x1c07` (B0=1) | 2,1 | `0x945ea0` | read back card ID / flash / flash-id (tasks: probe card, probe-flash, read-back flash, read-back id) | |
+| `0x1420`, `0x1430` | 2 | `0x8ade90`, `0xa210e0`, `0xb5cd70` | set lamp-board layout (RecvSendModel) from the screen UI | |
+| `0x1300` | 2 | `0xaa4fa0`, `0xaa57e0`, `0xaa5ff0` | receiver test pattern / cascade ("Activating target receiver card signal", "inter-card cascade connections are completed", exit test) | |
+| `0x1d12` | 1 | `0xbe2fc0` | ? | unknown |
+
+- `0x1cNN` = `0x14NN | 0x0800` for NN=05..07 **[observed pattern]**; the meaning of the flag (trigger/readback/commit) is **[unknown]**. A B0=1 frame with W1=0 and all-zero args is used as a pure **barrier message** with `+0x20=500` (`0x946081`, `0x94df86`) **[observed]**.
+- The stack unit is one 512-byte block per B0=2 frame (data zero-padded to `0x200`, LEN `02 00`), one 16-byte block for B0=1 (R4). **How many blocks make a full receiving-card parameter set, and the data layout of a B0=3 reply, are [unknown]**: no loop with a block counter was found; the completion handler `0xb52300` (msg ids `0x4/0x5` send ok/fail; `0x7f..0x81` "Read back timeout" at `0xb52814`, "Construct box data erase/send timeout") is a UI window-message switch (index table `0xb528c8`, jump table `0xb52890`) and contains no protocol logic.
+- Hex examples (constructed): `0x1c05`, port 1, B2 0xFF: `55*7 d5 | 01 01 ff 1c 05 00 00 00 10 | 00*16 | b3 60 cf 60` (CRC32 0x60cf60b3). `0x1407` data 512x00, port 1, B2 0xFF: `55*7 d5 | 02 01 ff 14 07 00 00 02 00 | 00*512 | 73 45 ec 7c` (533 bytes, CRC32 0x7cec4573).
+
+### T3. Type-4 discovery datagram and the type-6 ack (item 3) - PARTIAL
+
+- The UDP 9526 search stack serves **`HScanAsynchronousCard`** (moc class with `updateOldInformation(HDeviceInfo)`, `updateHDPlayInformation(HDplayDevice)`, `UpdateDeviceInfo(char*,localIP,remoteIP,remotePort)`; dispatcher `0xd5b2a0`, signal emitter `FUN_00d5b440` = `QMetaObject::activate` index 0 on metaobject `0x14e7c64`, ev ids n/a). I.e. these datagrams describe **asynchronous/standalone HD player cards**, not VP/T9xx sending boxes **[inferred from class name; no live data]**. Slot `0xb1ab80` (= `UpdateDeviceInfo`) builds an `HDeviceInfo` and calls `0xd5b440` only if byte `[0x15]` is not 0x26, 0x27 and not in 0x64..0xC7 **[observed, L]**.
+- Type-4 field map built by `0xb1ab80` **[observed, L]** (offsets from datagram start): `[0..3]` version dword; `[4..5]` type; `[6..0x14]` 15-byte identity block (copied with `memcpy(dst,p+6,15)`); `[0x15]` device type byte; `[0x3C..0x3F]` dword; `[0x48..0x49]` u16; `[0x4A..0x4B]` u16; `[0x4D]` name length n; `[0x4E..)` name (Latin-1). Sender address gives the IP; `HDeviceInfo` also records local IP and remote port. The `HDeviceInfo` consumer slots (`updateOldInformation`, `updateInformation`) were not decompiled, so **MAC, firmware version and model id offsets inside `[6..0x15)` / the unnamed tail remain [unknown]**. `deviceinfo.xml` `FPGA_ID_0` is **not** this byte (see below).
+- **Model id source (serial/VP devices) [observed + inferred]:** the device record (`HDeviceBased`-derived, size 0x8EC) stores a 3-byte FPGA version at `+0x748/+0x749/+0x74A`; `0xae59c0` prints it as `"FPGA Version:%X.%X.%X"` and in the same function tests the first byte against `0x46, 0x26, 0x27, 0x47` after `neg` (ev: [L]). `deviceinfo.xml` gives -70 VP410S, -38 VP210S, -39 KV210, -71 KV410, and `0xb20630` writes `+0x748 = 0x72` / `0x70` which are -114 VP3060 / -112 VP2060 in the same file. So **`FPGA_ID_0` = minus the first byte of the 3-byte FPGA version [strong inference]**. Other fields of that record: `+0x74B` MCU version string, `+0x75B` 16-byte TV version string (`ARM`, `hardware`, `device main` versions at `+0x780+...`), and at `+0x780` a sending-card parameter sub-struct (`+0x0F` sending mode 1 -> "60Hz" else "30Hz", `+0x10/+0x12` and `+0x18/+0x1A` u16 pairs printed `%dX%d` as "Resolution"/"Output", `+0x5C1` brightness table, R-HD receiver-card mode) **[observed labels; per-field wire offsets [unknown]]**. The 3 bytes are copied by `0xade1c0` from list entries (`+0x3438` list, `0xae51d0`), not directly from a traced reply offset.
+- **Type-6 ack (25 bytes) [observed, L, `FUN_00b91a80` asm 0xb91b08..0xb91c00]**: sent with `writeDatagram(buf,0x19, dest, senderPort)` after `memmove(p+6, p+10, ...)` normalises the type-5 packet to type 4:
+```
+ack[0..3]   00 00 00 01
+ack[4..5]   06 00                      (type 6)
+ack[6..20]  req5[0x0A .. 0x19)         (15 bytes = the identity block that type 5 carries shifted by 4)
+ack[21..24] req5[0x06 .. 0x0A)         (the 4 extra bytes of type 5, echoed last)
+```
+Worked example (made-up request: bytes `[6..10) = de ad be ef`, identity `11..1f`): `00 00 00 01 06 00 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f de ad be ef`. This replaces the "argument order garbled" caveat in D1 **[observed]**.
+
+### T4. Serial discovery (item 4)
+
+- **Probe = VP command 0x0000, empty payload [observed, L + ev_14bc03185c24]**: `FUN_00b23a60` builds the frame with `FUN_00c72210(&out, cmd=0, emptyPayload)` and sends it through the transport (vtable +0x74 send, then +0x9c). Frame: `56 50 00 08 00 00 00 00 00 ae aa` (sum16 0x00AE). Called from `FUN_00ae74d0` (`HSearchSerialPort` per-port step, after a `QString::startsWith` test on the port name) at `0xae78d4`; other callers `0x5cd594`, `0xb25011`. Open settings are 8N1 (D5).
+- **Baud list [observed, L]**: static initializer `0x47c5a0` fills a global `QList<int>` at `0x1501dc0` with **{115200 (0x1c200), 256000 (0x3e800)}**, in that order; used by `0xae53c0`, `0xae61f0`, `0xae7290`, `0xae74d0`. Per-port timer 500 ms (D5).
+- **Reply identification:** the reply is a VP frame (T5) that the dispatcher `0xbdf7f0` hands to the command-0 handler `0xbdfbfb` (jump-table index 0), which fills the device record: payload of >= 0x71 bytes is required for some models (`cmp size,0x71`, byte `[0x70]` read), models VP3060/VP4060 are special-cased via `0xbd7590/0xbd7680` and `0xb20630` (writes `+0x748 = 0x70/0x72`). The search UI then prints the record fields (T3). The model is identified by the first FPGA-version byte, not a separate field **[inferred]**. Exact payload offsets of the 3 FPGA bytes, MCU/TV strings: **[unknown]**.
+
+### T5. General VP reply (item 5)
+
+- **Yes: one generic reply parser.** `FUN_00c72360(out, QByteArray in, bool shortHdr)` (called with `shortHdr=0` from `0xa49b07`) and the stream framer `FUN_00c71bb0` share the rules **[observed, L]**: find `56 50`; `u16 BE @2` = header length H (must be >= 0x0A; requests use 8, replies 10); `u16 BE @4` cmd; with 10-byte header `u16 BE @6` = **status**, `u16 BE @8` = payload length L (8-byte header: `@6` is L, status absent); frame length = H + L + 3 and must fit **<= 0x2000** (8192) from the start offset; last byte `0xAA`; checksum = u16 BE of the byte sum of everything before it. Parsed object: `+0` header(8 B), `+4` payload, `+8` cmd, `+0xA` status, `+0xC` len, `+0xE` checksum, `+0x10` trailer.
+- The framer returns 0 (no frame), 1 (frames delivered), 2 (oversize). For every checksum-valid frame it calls the **reply dispatcher `FUN_00bdf7f0(cmd, status, payload, ctx)`** on the device-manager singleton (`0xbd5970`); on a bad checksum it calls the same dispatcher with **status = -2 (0xFFFFFFFE)** and an empty payload **[observed]**. Callers of the framer: `0x7dd260` (UDP 7421/10000 path), `0xb1f4d0` (device read). The reply cmd is the request's cmd (dispatch table `0xbe12f0`/`0xbe1188` is indexed by cmd, 0..0xB7 plus 0x123), so there is **no |0x80 convention** (earlier hint from `0xa495a0` comparing 0x92/0x8e is just two other cmds).
+- **Status values:** the dispatcher special-cases numeric statuses `0x0A, 0x0E, 0x16, 0x17, 0x18, 0x24..0x27, 0x28, 0x29, 0x31, 0x32` (and `0x02` in one path) in `0xbdf8a6..0xbdf9a6`; 0 is treated as OK in the 0xAA parser (D3). **Names/meanings of these codes are [unknown]** (the `tyVPStatus` enum is not registered with moc). **`CommandFeedback`**: no direct `emit` found (only the moc invoker `0xd61f9d` calls `0xd62030`); the de-facto sink is `0xbdf7f0` plus the per-device state machine (`dev+0x54` = pending cmd, e.g. `cmp [esi+0x54],0x4e`), i.e. replies are correlated with the **device's current pending command, not by an id echo [observed shape]**.
+- Worked reply (constructed): cmd 0, status 0, payload `27 01 02`: `56 50 00 0a 00 00 00 00 00 03 27 01 02 00 dd aa`.
+
+### T6. Brightness family selection (item 6)
+
+The predicates test the singleton's signed model id (`FUN_00bd51b0`, same id space as `deviceinfo.xml`; each builds a `QList<int>` and `std::find`s). Decoded sets **[observed, L; ids mapped through `deviceinfo.xml`]**:
+
+| Predicate | Model ids | deviceinfo.xml names |
+|---|---|---|
+| `FUN_00bd8260` | -1027, -1026, -1025, -1024 (`{0,1,2,3} + -1027`, constants at `0xf9a180` + `0x101e6f0`) | VP12, VP10, VP8, VP6 (`DeviceID`) |
+| `FUN_00bd74a0(x)` | -1030, also true if arg x == -1030 (callers pass `0xfff0bdc1` = never) | VP2060_1 |
+| `FUN_00bd7590` | -114 | VP3060 |
+| `FUN_00bd7680` | -115 | VP4060 |
+| `FUN_00bd8220` | OR of `bd7680`, `bd7590`, `bd74a0` = {-115, -114, -1030} | ev_5a29dded86ff |
+| `FUN_00bd7b80` | -58, -59 | VP620A, VP820A |
+| `FUN_00bd3870` | not a model test: returns the active sending-card device record or NULL (272 callers) | [inferred] |
+
+Selection in the send dispatchers `FUN_00cdfa20` (value changed) and `FUN_00cdfdf0` (**[L]**, mirror image with `bd3870` tested first): if `bd8260 || bd74a0 || bd8220 || bd7b80` then **VP 0xA9** (`FUN_00cbe030`, payload `03 <value> <auto>`); else if `bd3870() != NULL` then **command 0x13** (`FUN_00cbdc60`, sending-card table path). **VP 0x90 (`FUN_00cbc490`) is guarded by `bd8220()` after `bd8220()` already routed to 0xA9, so it is unreachable from these two functions [observed from control flow]**; both of its callers (`0xcdfac9`, `0xcdfe94`) are here. Models for each family: A9 = {VP6, VP8, VP10, VP12, VP2060_1, VP3060, VP4060, VP620A, VP820A}; 0x13 = every other model that has a sending-card record (T901, KV210/410, VP210S/410S/210H, ...) **[observed predicates; "every other" inferred]**. Slider: `setRange(1, 100)` is set only when `bd8260 || bd74a0` (`0xcdf693`, `0xcdf721`: VP6/8/10/12 and VP2060_1); for all other models the range is whatever the .ui file defines (**[unknown]**, code shows `setMaximum(100)` at `0xcded09`/`0xce0ac2` for other sliders). Brightness read-back location: byte table `sendcard-struct+0x5C1` (see T3); the read path itself is still **[unknown]**.
+
+### T7. Remaining gaps (priority order)
+
+1. Wire layout of B0=3 replies and the block count of a full receiving-card parameter transfer (needs `0x55c900` match keys and the consumers `0x54b050/0x54b140`, `ReceivingMonitoringManage::on_task_feedback`).
+2. How USB-bulk models carry FPGA/card traffic (no `ConnectConfig` type 2; check VP cmds 0x13/0x15/0xb1..0xb4 in `FUN_00be3f90` and `HUsbTrans`/`HBulkUsb` vtable slot 30).
+3. Baud used for COM FPGA traffic per model; where `deviceinfo.xml` `ConnectType` is parsed into a `ConnectConfigStrucCom`.
+4. Offsets of MAC / firmware / model inside the type-4 datagram (`HScanAsynchronousCard::updateOldInformation`) and of FPGA/MCU/TV version bytes inside the VP cmd-0 reply (`0xbdfbfb`..`0xade1c0`).
+5. Meaning of `tyVPStatus` values and of W1 high-byte flags (`0x14xx` vs `0x1cxx`).

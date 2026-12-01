@@ -94,16 +94,15 @@ public struct VPFrameParser: Sendable {
 public enum VPCommand {
     /// Device-ID query; empty payload. Literal frame in FUN_00b29940.
     public static let getDeviceID: UInt16 = 0x00AA
-    /// Brightness: payload `03 <value 0-100> <auto 0/1>` (FUN_00cbdc60 family A).
+    /// Serial COM baud rates HDSet tries, in order (static init 0x47c5a0).
+    public static let serialBauds = [115200, 256000]
+    /// Serial discovery probe / device-info query: empty payload (0xb23a60), sent at 115200 then 256000 baud.
+    public static let probe: UInt16 = 0x0000
+    /// Brightness for VP6/8/10/12, VP2060, VP3060, VP4060, VP620A/820A: payload `03 <value 1-100> <auto 0/1>`.
+    /// Other models use sending-card command 0x13 (payload not decoded). VP 0x90 exists in HDSet but is unreachable.
     public static let brightnessA9: UInt16 = 0x00A9
-    /// Brightness: payload `02 <min(100, value*128/100)>` (family B).
-    public static let brightness90: UInt16 = 0x0090
 
     public static func brightnessA9(percent: Int, auto: Bool) -> VPFrame {
         VPFrame(command: brightnessA9, payload: Data([0x03, UInt8(clamping: max(0, min(100, percent))), auto ? 1 : 0]))
-    }
-    public static func brightness90(percent: Int) -> VPFrame {
-        let v = min(100, max(0, percent) * 128 / 100)
-        return VPFrame(command: brightness90, payload: Data([0x02, UInt8(v)]))
     }
 }

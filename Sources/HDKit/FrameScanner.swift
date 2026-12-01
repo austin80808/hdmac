@@ -69,7 +69,7 @@ public extension VPCommand {
         switch cmd & 0x00FF == 0xAA ? 0xAA : cmd {
         case getDeviceID: "device ID"
         case brightnessA9: "brightness A9"
-        case brightness90: "brightness 90"
+        case probe: "probe"
         default: nil
         }
     }

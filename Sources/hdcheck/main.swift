@@ -69,5 +69,10 @@ do {
     check("reply port 0xF9 -> 1", FPGAFrame(b0: 3, b1: 0xF9).replyPort == 1)
 }
 
+// Serial probe literal from 0xb23a60.
+check("probe frame", VPFrame(command: VPCommand.probe).encode() == Data(hex: "56 50 00 08 00 00 00 00 00 ae aa"))
+check("brightness A9 50% frame", VPCommand.brightnessA9(percent: 50, auto: false).encode() == Data(hex: "56 50 00 08 00 a9 00 03 03 32 00 01 8f aa"))
+check("device ID literal", VPFrame(command: VPCommand.getDeviceID).encode() == Data(hex: "5650000800aa00000158aa"))
+
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

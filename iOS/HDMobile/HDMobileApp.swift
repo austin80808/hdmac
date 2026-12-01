@@ -31,7 +31,7 @@ struct RootView: View {
         .task {
             // `-demo` launch argument: run search, device ID and a card read (used for screenshots/tests).
             guard ProcessInfo.processInfo.arguments.contains("-demo") else { return }
-            await m.search(); await m.readID(); m.card = 1; await m.readParams()
+            await m.search(); await m.readID()
         }
     }
 }
@@ -77,26 +77,12 @@ struct ControlView: View {
 
             Section("Brightness") {
                 HStack { Slider(value: $m.brightness, in: 0...100, step: 1); Text("\(Int(m.brightness))%").monospacedDigit().frame(width: 48, alignment: .trailing) }
-                Picker("Command", selection: $m.family) {
-                    Text("VP 0xA9").tag(Controller.BrightnessFamily.a9)
-                    Text("VP 0x90").tag(Controller.BrightnessFamily.b90)
-                }.pickerStyle(.segmented)
-                Toggle("Auto brightness (A9 only)", isOn: $m.autoBrightness).disabled(m.family != .a9)
+                Toggle("Auto brightness", isOn: $m.autoBrightness)
                 Button("Apply brightness…") { m.confirmBrightness = true }
             }
 
-            Section("Receiving-card parameters") {
-                Stepper("Net port \(m.port)", value: $m.port, in: 0...15)
-                Toggle("All cards on port", isOn: $m.allCards)
-                if !m.allCards { Stepper("Card \(m.card)", value: $m.card, in: 0...254) }
-                Button("Read from card") { Task { await m.readParams() } }
-                HStack {
-                    Button("Open file…") { ui.importing = true }.buttonStyle(.borderless)
-                    Spacer()
-                    Button("Save file…") {
-                        if let d = try? m.encodedSnapshot() { ui.exportDoc = SnapshotFile(data: d); ui.exporting = true }
-                    }.buttonStyle(.borderless).disabled(m.snapshot == nil)
-                }
+            Section {
+                Button("Open snapshot file…") { ui.importing = true }
                 if let s = m.snapshot {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(s.bytes.count) bytes · port \(s.port), card \(s.index)").font(.caption).foregroundStyle(.secondary)
@@ -104,23 +90,20 @@ struct ControlView: View {
                             Text(hexDump(s.bytes)).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                         }.frame(height: 150)
                     }
-                    Button("Write to RAM…") { m.confirmWrite = false }
-                    Button("Write + save to flash…", role: .destructive) { m.confirmWrite = true }
+                    Button("Share / save file…") {
+                        if let d = try? m.encodedSnapshot() { ui.exportDoc = SnapshotFile(data: d); ui.exporting = true }
+                    }
                 }
+            } header: { Text("Receiving-card parameters") } footer: {
+                Text("HDSet sends receiving-card frames over the USB-serial port, which iPhone apps can't open. Read and write them with the Mac app; here you can view snapshot files saved there.")
             }
         }
         .navigationTitle("HDMac")
         .disabled(m.busy)
         .overlay { if m.busy { ProgressView().padding().background(.regularMaterial, in: .rect(cornerRadius: 12)) } }
-        .confirmationDialog("Send brightness \(Int(m.brightness))% with VP 0x\(m.family.rawValue)?", isPresented: $m.confirmBrightness, titleVisibility: .visible) {
+        .confirmationDialog("Send brightness \(Int(m.brightness))%?", isPresented: $m.confirmBrightness, titleVisibility: .visible) {
             Button("Send") { Task { await m.applyBrightness() } }
         } message: { Text("Decoded from HDSet; not yet confirmed on your hardware.") }
-        .confirmationDialog(m.confirmWrite == true ? "Write and save to the card's flash?" : "Write parameters to the card's RAM?",
-                            isPresented: Binding(get: { m.confirmWrite != nil }, set: { if !$0 { m.confirmWrite = nil } }), titleVisibility: .visible) {
-            Button(m.confirmWrite == true ? "Write and save" : "Write", role: m.confirmWrite == true ? .destructive : nil) {
-                let save = m.confirmWrite == true; Task { await m.writeParams(save: save) }
-            }
-        } message: { Text("Target: \(m.address.description). Keep a saved snapshot of the original first.") }
         .fileExporter(isPresented: $ui.exporting, document: ui.exportDoc, contentType: .json, defaultFilename: m.snapshotFileName) { r in
             if case .success(let url) = r { m.note("Saved snapshot → \(url.lastPathComponent)") }
         }

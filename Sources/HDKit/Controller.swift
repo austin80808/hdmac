@@ -10,6 +10,7 @@ public actor Controller {
     public var timeout: Duration = .milliseconds(6000)
 
     public init(transport: Transport) { self.transport = transport }
+    public func setTimeout(_ t: Duration) { timeout = t }
 
     public enum Failure: Error, CustomStringConvertible {
         case timeout(String), status(UInt16), noData(String)
@@ -98,16 +99,20 @@ public actor Controller {
         return id
     }
 
-    public enum BrightnessFamily: String, Sendable, CaseIterable { case a9 = "A9", b90 = "90" }
+    /// VP 0xA9 brightness (VP-series sending boxes). Other models need command 0x13, not yet decoded.
+    public func setBrightness(_ percent: Int, auto: Bool = false) async throws {
+        _ = try await vp(VPCommand.brightnessA9(percent: percent, auto: auto))
+    }
 
-    public func setBrightness(_ percent: Int, auto: Bool = false, family: BrightnessFamily) async throws {
-        switch family {
-        case .a9: _ = try await vp(VPCommand.brightnessA9(percent: percent, auto: auto))
-        case .b90: _ = try await vp(VPCommand.brightness90(percent: percent))
-        }
+    /// VP 0x0000 probe: the device-info reply HDSet uses to identify serial-connected boxes.
+    /// Payload layout is not decoded yet; returned raw.
+    public func probe() async throws -> Data {
+        try await vp(VPFrame(command: VPCommand.probe)).payload
     }
 
     /// Reads back receiving-card parameter blocks (control W1=2). Returns concatenated data blocks.
+    /// CAUTION: W1=2/3 come from HDSet's frame-name table, but HDSet 4.0.39 never sends them; current cards
+    /// likely use the 0x14xx/0x1Cxx codes instead. FPGA frames travel over the USB-serial port.
     public func readReceivingParams(_ a: CardAddress) async throws -> Data {
         let replies = try await fpga(.control(.readBackReceivingParams, a), expect: 1)
         return replies.reduce(Data()) { $0 + $1.data }

@@ -10,7 +10,7 @@ A native macOS replacement for three jobs of Huidu's Windows-only **HDSet** (V4.
 <img src="docs/media/hdmac-ios.png" width="190" alt="HDMac on iPhone (iOS simulator): controller found by search, device ID read">
 </p>
 
-> **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. The meaning of some commands is still inferred, and so is which link carries receiving-card frames. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
+> **Status: untested on real hardware.** Every frame format and checksum was checked against bytes in HDSet's code. What's solid: network search, the serial probe, device ID, and VP 0xA9 brightness for VP-series boxes. What's weak: receiving-card read-back and save use legacy codes (W1=2/3) that HDSet 4.0.39 never sends. Current cards use 0x14xx/0x1Cxx codes that aren't fully decoded, and those frames travel over USB serial. Writes ask for confirmation (`--yes` on the command line, a dialog in the app).
 
 ## Build
 
@@ -23,7 +23,7 @@ Needs only the Xcode Command Line Tools (Swift 6), on macOS 14 or later.
 
 ## iPhone / iPad
 
-The same library runs on iOS 17 and later (`iOS/`, an XcodeGen project). It connects over the network only, because iOS doesn't let apps open USB-serial adapters. Search works in the simulator. On a real device, broadcast search needs Apple's [multicast entitlement](https://developer.apple.com/contact/request/networking-multicast); until Apple grants it, type the controller's IP.
+The same library runs on iOS 17 and later (`iOS/`, an XcodeGen project). It connects over the network only, because iOS doesn't let apps open USB-serial adapters. That rules out receiving-card frames, which HDSet sends over serial, so the iPhone app can only view snapshot files saved on the Mac. Search works in the simulator. On a real device, broadcast search needs Apple's [multicast entitlement](https://developer.apple.com/contact/request/networking-multicast); until Apple grants it, type the controller's IP.
 
 ```bash
 cd iOS && xcodegen
@@ -50,7 +50,8 @@ open dist/HDMac.app
 | `ports` | USB-serial ports (CH34x works out of the box; CP210x needs the Silicon Labs driver) |
 | `discover` | UDP search: probe `00 00 00 01 01 00` to :9527, answers on :9526 |
 | `id -c CONN` | Device ID: VP `0xAA`, falling back to JSON `GetDeviceID` |
-| `brightness -c CONN --set PCT --family A9\|90 --yes` | Global brightness |
+| `probe -c CONN` | VP `0x0000` device-info probe; on serial without `@BAUD` it tries 115200, then 256000 like HDSet |
+| `brightness -c CONN --set PCT --yes` | VP `0xA9` brightness (VP6/8/10/12, VP2060/3060/4060, VP620A/820A). Other models use sending-card command 0x13, not yet decoded |
 | `read -c CONN --port P --card N -o F.json` | Read receiving-card parameters into a snapshot |
 | `write -c CONN --port P --card N\|all -i F.json [--save] --yes` | Write to RAM; `--save` also writes card flash |
 | `diff A.json B.json` | Byte diff of two snapshots |

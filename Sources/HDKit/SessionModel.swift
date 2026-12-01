@@ -10,7 +10,6 @@ public final class SessionModel: ObservableObject {
     @Published public var deviceID: String?
     @Published public var brightness: Double = 80
     @Published public var autoBrightness = false
-    @Published public var family: Controller.BrightnessFamily = .a9
     @Published public var port = 0
     @Published public var card = 0
     @Published public var allCards = false
@@ -50,8 +49,12 @@ public final class SessionModel: ObservableObject {
     public func readID() async { await run("Device ID") { c in let id = try await c.deviceID(); await MainActor.run { self.deviceID = id } } }
 
     public func applyBrightness() async {
-        let v = Int(brightness), auto = autoBrightness, fam = family
-        await run("Brightness \(v)% (\(fam.rawValue))") { try await $0.setBrightness(v, auto: auto, family: fam) }
+        let v = Int(brightness), auto = autoBrightness
+        await run("Brightness \(v)%") { try await $0.setBrightness(v, auto: auto) }
+    }
+
+    public func probe() async {
+        await run("Probe (VP 0x0000)") { c in let p = try await c.probe(); await MainActor.run { self.note("   probe reply: \(p.count) bytes") } }
     }
 
     public func readParams() async {

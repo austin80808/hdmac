@@ -8,11 +8,13 @@ Find and inspect
   hdctl ports                              USB-serial ports macOS sees
   hdctl discover [--also HOST] [--secs N]  UDP search (probe to :9527, answers on :9526)
   hdctl id      -c CONN                    Device ID (VP 0xAA, falls back to JSON GetDeviceID)
+  hdctl probe   -c CONN                    VP 0x0000 device-info probe; on serial without @BAUD tries 115200, 256000
 
 Brightness (writes — need --yes)
-  hdctl brightness -c CONN --set PCT --family A9|90 [--auto] --yes
+  hdctl brightness -c CONN --set PCT [--auto] --yes     VP 0xA9 (VP-series boxes; others use cmd 0x13, not decoded)
 
-Receiving-card parameters
+Receiving-card parameters  (FPGA frames over USB serial. Uses legacy codes W1=2/3, which HDSet 4.0.39 never sends,
+                            so current cards may not answer. See docs/PROTOCOL.md "Transport, read-back loop".)
   hdctl read  -c CONN --port P [--card N] -o FILE.json       Read back into a snapshot file
   hdctl write -c CONN --port P [--card N|all] -i FILE.json [--save] --yes
                                             Write basic block to RAM; --save also writes card flash
@@ -99,12 +101,27 @@ case "id":
 
 case "brightness":
     guard let v = rest.value("--set").flatMap(Int.init), (0...100).contains(v) else { fail("Use --set 0-100.", code: 2) }
-    guard let fam = rest.value("--family").flatMap(Controller.BrightnessFamily.init(rawValue:)) else {
-        fail("Pick --family A9 or 90. Which controller models use which is not decoded yet.", code: 2)
-    }
     requireYes(rest, "brightness \(v)%")
-    await withController(rest) { try await $0.setBrightness(v, auto: rest.has("--auto"), family: fam) }
-    print("Brightness set to \(v)% (family \(fam.rawValue)).")
+    await withController(rest) { try await $0.setBrightness(v, auto: rest.has("--auto")) }
+    print("Brightness set to \(v)%.")
+
+case "probe":
+    guard let spec = rest.value("-c") else { fail("Missing -c CONN.", code: 2) }
+    let isSerial = spec.hasPrefix("serial:") || spec.hasPrefix("/dev/")
+    let specs = isSerial && !spec.contains("@") ? VPCommand.serialBauds.map { "\(spec)@\($0)" } : [spec]
+    var done = false
+    for s in specs where !done {
+        do {
+            let c = Controller(transport: try await Connect.open(s))
+            await c.setTimeout(.milliseconds(isSerial ? 500 : 3000))   // HDSet waits 500 ms per baud
+            if let p = try? await c.probe() {
+                print("\(s): device answered, \(p.count)-byte info payload (layout not decoded yet)")
+                print(p.spacedHex); done = true
+            } else { print("\(s): no answer") }
+            await c.close()
+        } catch { print("\(s): \(error)") }
+    }
+    if !done { exit(1) }
 
 case "read":
     let addr = cardAddress(rest)
